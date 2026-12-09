@@ -317,7 +317,12 @@ app.get("/report", (req, res) => {
 });
 
 // POST /report/send {email} — render the HTML report and email it via Resend
+// Secret-gated: this can send mail as ops@royalruby.io to any address, so it
+// must never be an open relay. Same secret family as /report/cron.
 app.post("/report/send", async (req, res) => {
+  const secret = REPORT_CRON_SECRET || COLLECTOR_KEY;
+  if (!secret || (req.query.secret !== secret && req.headers["x-report-secret"] !== secret))
+    return res.status(401).json({ error: "bad secret" });
   const b = req.body || {};
   const client = String(b.client || "");
   const period = String(b.period || "week");
