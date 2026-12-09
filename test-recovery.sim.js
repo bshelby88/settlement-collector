@@ -98,17 +98,24 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   assert.strictEqual(r.ok, true, "register ok");
   assert.strictEqual(r.credit_recorded, true, "credit recorded on first register");
   assert.strictEqual(r.delivered, false, "TRUTH: no product delivered");
-  assert.strictEqual(resendCalls.length, 1, "exactly one email sent");
-  assert(/payment verified/i.test(resendCalls[0].subject), "subject mentions payment verified");
-  assert.strictEqual(resendCalls[0].to[0], "buyer@example.org");
+  // PLAN 9: registration fires TWO transactional emails by design —
+  // the payment-verified credit confirmation and the onboarding T0 receipt.
+  assert.strictEqual(resendCalls.length, 2, "credit confirmation + onboarding T0 sent");
+  const creditMail = resendCalls.find(c => /payment verified/i.test(c.subject));
+  const t0Mail = resendCalls.find(c => /receipt/i.test(c.subject));
+  assert(creditMail, "credit confirmation email present");
+  assert(t0Mail, "onboarding T0 receipt email present");
+  assert.strictEqual(creditMail.to[0], "buyer@example.org");
+  assert.strictEqual(t0Mail.to[0], "buyer@example.org");
 
-  // 4. re-register -> no duplicate email
+  // 4. re-register -> no duplicate emails
+  const sentAfterFirst = resendCalls.length;
   r = await j(await fetch(base + "/storefront/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tx_or_intent: TX05, email: "buyer@example.org" }),
   }));
   await sleep(300);
-  assert.strictEqual(resendCalls.length, 1, "no duplicate credit email on re-register");
+  assert.strictEqual(resendCalls.length, sentAfterFirst, "no duplicate credit email on re-register");
 
   // credit-recorded order drops out of open claims
   claims = await j(await fetch(base + "/storefront/claims"));
@@ -134,7 +141,10 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   }));
   assert.strictEqual(r.delivered, true, "matched $19 delivered after email registration");
   assert.strictEqual(r.product, "Contract Review", "$19 default product intact");
-  assert.strictEqual(resendCalls.length, 1, "product delivery email sent once");
+  // product delivery + onboarding T0 (registration also arms PLAN 9)
+  assert.strictEqual(resendCalls.length, 2, "product delivery + onboarding T0 sent once each");
+  assert(resendCalls.some(c => /Contract Review/i.test(c.subject)), "product delivery email present");
+  assert(resendCalls.some(c => /receipt/i.test(c.subject)), "onboarding T0 email present");
   const orders = await j(await fetch(base + "/storefront/orders"));
   const o19 = orders.orders.find(o => o.tx === TX19);
   assert(o19 && o19.matched && o19.delivered, "matched $19 order state delivered");
