@@ -577,6 +577,7 @@ ${d.body}
     headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       from: "RAEN Storefront <ops@royalruby.io>",
+      reply_to: "jadedfocus@gmail.com",
       to: [email],
       subject: `${d.title} — delivered (tx ${order.tx.slice(0, 14)}…)`,
       html,
@@ -684,6 +685,7 @@ Questions: reply to this email (ops@royalruby.io).</p>
     headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       from: "RAEN Storefront <ops@royalruby.io>",
+      reply_to: "jadedfocus@gmail.com",
       to: [sub.email],
       subject: `Contract Watch renews ${when} — $19 USDC to continue`,
       html,
@@ -818,6 +820,7 @@ async function sendHtmlEmail(apiKey, { to, subject, html, listUnsubscribe = true
   if (!apiKey) throw new Error("RESEND_API_KEY not configured");
   const payload = {
     from: "RAEN Storefront <ops@royalruby.io>",
+    reply_to: "jadedfocus@gmail.com",
     to: [to],
     subject,
     html,
