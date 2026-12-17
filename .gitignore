@@ -1,0 +1,18 @@
+# dependencies
+node_modules/
+
+# local logs
+*.log
+server.log
+
+# secrets / key material - NEVER commit
+payer-key.txt
+*.key
+*.pem
+.env
+.env.*
+*.secret
+
+# local scratch
+*.bak
+*.orig
