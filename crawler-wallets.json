@@ -1,0 +1,28 @@
+{
+  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register).",
+  "crawler_wallets": [
+    "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494",
+    "0x35112b3096f50114acd79ab2c0abf059209e3f88",
+    "0xaec21686e15645388bc79973b0c84232f25bd7a1"
+  ],
+  "_evidence": {
+    "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494": {
+      "class": "breadth",
+      "outbound_txs": 387,
+      "distinct_recipients": 39,
+      "note": "dust-scatter payer; 10 x 0.005 USDC settles in the 2026-12-16 collector ledger"
+    },
+    "0x35112b3096f50114acd79ab2c0abf059209e3f88": {
+      "class": "breadth",
+      "outbound_txs": 23,
+      "distinct_recipients": 9,
+      "note": "dust-scatter payer; 2 x 0.005 USDC settles in the 2026-12-16 collector ledger"
+    },
+    "0xaec21686e15645388bc79973b0c84232f25bd7a1": {
+      "class": "probable-breadth",
+      "outbound_txs": 6,
+      "distinct_recipients": 4,
+      "note": "probable dust-scatter payer; 2 x 0.001 USDC settles in the 2026-12-16 collector ledger"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "_comment": "Real Base mainnet receipt for nft-alpha tx 0x729dae8e... (payer 0xeda6e120..., /api/collection-intel, 0.005 USDC = 5000 atoms). Source: RAEN/ops/settlement-register-2026-12-16/receipts-collector-txs.json (eth_getTransactionReceipt, Base mainnet chain id 8453). Log 0 is EIP-3009 AuthorizationUsed (not a Transfer); log 1 is the USDC Transfer of 0x1388 = 5000 atoms.",
+  "result": {
+    "transactionHash": "0x729dae8e80ca92a2413472366d1449ffd9ec9405a39773eff6bff5e1db542957",
+    "blockNumber": "0x43463b9",
+    "blockHash": "0xc55d9f9ca2272bbb8b4df340787834d1f7e5759bfb9bb902cca0be97f82cdcf3",
+    "status": "0x1",
+    "from": "0x97acce27d5069544480bde0f04d9f47d7422a016",
+    "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "logs": [
+      {
+        "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "topics": [
+          "0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5",
+          "0x000000000000000000000000eda6e1203f26d0e68a0d57c10317ae03a093d776",
+          "0xea6e991d5943e5c4e355a8737a21e7074bcfa5d749ab08fc38cf0f18e613d0ea"
+        ],
+        "data": "0x",
+        "blockHash": "0xc55d9f9ca2272bbb8b4df340787834d1f7e5759bfb9bb902cca0be97f82cdcf3",
+        "blockNumber": "0x43463b9",
+        "blockTimestamp": "0x6b209a8c",
+        "transactionHash": "0x729dae8e80ca92a2413472366d1449ffd9ec9405a39773eff6bff5e1db542957",
+        "transactionIndex": "0x5",
+        "logIndex": "0x12",
+        "removed": false,
+        "blockTimestampMs": "0x1a2775bb538"
+      },
+      {
+        "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "topics": [
+          "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+          "0x000000000000000000000000eda6e1203f26d0e68a0d57c10317ae03a093d776",
+          "0x0000000000000000000000009b8a27e03ceba490953cda8ab1291c0e13baf72f"
+        ],
+        "data": "0x0000000000000000000000000000000000000000000000000000000000001388",
+        "blockHash": "0xc55d9f9ca2272bbb8b4df340787834d1f7e5759bfb9bb902cca0be97f82cdcf3",
+        "blockNumber": "0x43463b9",
+        "blockTimestamp": "0x6b209a8c",
+        "transactionHash": "0x729dae8e80ca92a2413472366d1449ffd9ec9405a39773eff6bff5e1db542957",
+        "transactionIndex": "0x5",
+        "logIndex": "0x13",
+        "removed": false,
+        "blockTimestampMs": "0x1a2775bb538"
+      }
+    ]
+  }
+}

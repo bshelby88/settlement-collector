@@ -9,10 +9,10 @@
 const fs = require("fs");
 const path = require("path");
 const express = require("express");
+const { USDC_ADDRESS, toAtomic, parseUsdAmount, findUsdcTransfer } = require("./usdc-amount");
 
-const USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const USDC = USDC_ADDRESS;
 const RPC = "https://mainnet.base.org";
-const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const BASESCAN = "https://basescan.org/tx/";
 const CLAIMS_URL = "https://settlement-collector.fly.dev/storefront/claims";
 const COOKBOOK = "https://bshelby88.github.io/x402-cookbook/";
@@ -44,9 +44,18 @@ const PRICE_TTL_MS = 5 * 60 * 1000;
 let lastHarvest = 0;
 function parseManifestPrice(accepts) {
   if (!accepts) return null;
-  if (accepts.amount != null && Number.isFinite(Number(accepts.amount)) && Number(accepts.amount) > 0) return Number(accepts.amount);
-  const p = typeof accepts.price === "string" ? parseFloat(accepts.price.replace(/[^0-9.]/g, "")) : NaN;
-  return Number.isFinite(p) && p > 0 ? Math.round(p * 1e6) : null;
+  if (accepts.amount != null) {
+    const raw = String(accepts.amount).trim();
+    try {
+      // Atomic integers (x402 spec: "5000" or 5000) pass through; hex ("0x1388")
+      // decodes via BigInt; a decimal ("0.005") is USD and scales by 1e6.
+      if (/^\d+$/.test(raw) && Number(raw) > 0) return Number(raw);
+      if (/^0x[0-9a-f]+$/i.test(raw)) { const a = toAtomic(raw); if (a > 0n) return Number(a); }
+      if (/^\d+\.\d+$/.test(raw) && Number(raw) > 0) return Math.round(Number(raw) * 1e6);
+    } catch { /* fall through to price */ }
+  }
+  const p = parseUsdAmount(accepts.price);
+  return p > 0 ? Math.round(p * 1e6) : null;
 }
 async function harvestPrices() {
   const results = await Promise.allSettled(CATALOG.map(async (c) => {
@@ -128,19 +137,17 @@ async function verifyOnChain(txHash, entry) {
   const rc = await j("eth_getTransactionReceipt", [txHash]);
   if (!rc || !rc.result) return { verified: false, reason: "no receipt yet (not mined)" };
   if (rc.result.status !== "0x1") return { verified: false, reason: "tx reverted" };
-  const logs = (rc.result.logs || []).filter(l => (l.address || "").toLowerCase() === USDC && (l.topics || [])[0] === TRANSFER_TOPIC);
-  if (!logs.length) return { verified: false, reason: "no USDC Transfer log in tx" };
-  for (const l of logs) {
-    const to = "0x" + l.topics[2].slice(26);
-    if (to !== String(entry.payTo).toLowerCase()) continue;
-    const value = BigInt(l.data);
-    return {
-      verified: true, token: USDC, to, value_atomic: value.toString(), value_usd: dec6(Number(value)),
-      block: parseInt(rc.result.blockNumber, 16), block_hash: rc.result.blockHash, from: "0x" + l.topics[1].slice(26),
-      gas_used: parseInt(rc.result.gasUsed, 16), explorer: BASESCAN + txHash,
-    };
+  const transfer = findUsdcTransfer(rc.result.logs || [], { to: entry.payTo });
+  if (!transfer) {
+    const anyTransfer = findUsdcTransfer(rc.result.logs || []);
+    if (!anyTransfer) return { verified: false, reason: "no USDC Transfer log in tx" };
+    return { verified: false, reason: "USDC transfer present but recipient/amount does not match the quote" };
   }
-  return { verified: false, reason: "USDC transfer present but recipient/amount does not match the quote" };
+  return {
+    verified: true, token: transfer.token, to: transfer.to, value_atomic: transfer.amount_atomic, value_usd: transfer.amount_usd,
+    block: parseInt(rc.result.blockNumber, 16), block_hash: rc.result.blockHash, from: transfer.from,
+    gas_used: parseInt(rc.result.gasUsed, 16), explorer: BASESCAN + txHash,
+  };
 }
 
 function wireClearing(app, events) {

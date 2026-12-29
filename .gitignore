@@ -12,6 +12,11 @@ payer-key.txt
 .env
 .env.*
 *.secret
+# local paid-call scripts / tokens (contain a wallet key or a live library token)
+fund-and-pay.mjs
+lib_tok.json
+live-paid-check.mjs
+announce-live-feed.js
 
 # local scratch
 *.bak

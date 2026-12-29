@@ -20,6 +20,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { settledAmount } = require("./chain-truth"); // chain = money truth (CROWN 2026-11-26)
+const { atomicToUsd, parseUsdAmount } = require("./usdc-amount");
 
 const CANONICAL_PAY_TO = "0x9b8a27e03ceba490953cda8ab1291c0e13baf72f";
 const KEY_FILE = path.join(process.env.CERTIFY_KEY_FILE_DIR || "/data", "cert-signing-key.json");
@@ -117,7 +118,10 @@ async function probeManifestAndQuote(svc) {
           try { ch = JSON.parse(Buffer.from(raw, "base64").toString("utf8")); } catch (e) { /* not a v2 challenge */ }
           const acc = ch && ch.accepts && ch.accepts[0];
           if (acc && acc.amount) {
-            const usd = Number(BigInt(acc.amount)) / 1e6;
+            // x402 accepts.amount is USDC atoms (6 decimals): "5000" = 0.005 USDC.
+            // Parse as BigInt atoms; tolerate a decimal USD string for older services.
+            let usd = 0;
+            try { usd = atomicToUsd(acc.amount); } catch { usd = parseUsdAmount(acc.amount); }
             quote.advertised_price_usd = usd;
             quote.network = acc.network || quote.network;
             quote.payTo = acc.payTo || quote.payTo;

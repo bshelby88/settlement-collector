@@ -20,6 +20,12 @@ const { wireClearing } = require("./clearing");
 // CHAIN TRUTH (CROWN 2026-11-26, LEDGER-AMOUNT-CHAIN-DRIFT): revenue figures
 // come from receipt-verified transfer values, never from telemetry list price.
 const { settledAmount, chainCorrection, setCorrection, listCorrections } = require("./chain-truth");
+// Q-20261216182925-2: canonical BigInt USDC decoding (log data -> atoms -> USD)
+// Q-20261216182922: crawler/dust-scatter payer registry + classifier
+const { parseUsdAmount } = require("./usdc-amount");
+const { loadCrawlerWallets } = require("./crawler-wallets");
+const { classifyPayer, fetchPayeeCount } = require("./payer-class");
+const { ingestTx, resolveUsdcTransfer } = require("./ingest-chain");
 
 const PORT = process.env.PORT || 3000;
 const COLLECTOR_KEY = process.env.COLLECTOR_KEY || "";
@@ -60,41 +66,97 @@ function loadInternalWallets() {
 const internalWallets = loadInternalWallets();
 const isInternalPayer = (p) => Boolean(p) && internalWallets.set.has(String(p).toLowerCase());
 
+// Crawler / dust-scatter payers (Q-20261216182922): loaded from crawler-wallets.json
+// (+ CRAWLER_WALLETS env). Never counted as external revenue or distinct external payers.
+const crawlerWallets = loadCrawlerWallets();
+const crawlerWalletSet = new Set(crawlerWallets);
+const isCrawlerPayer = (p) => Boolean(p) && crawlerWalletSet.has(String(p).toLowerCase());
+const PAYER_PROFILES_FILE = path.join("/data", "payer-profiles.json").replace(/\//g, path.sep);
+let payerProfiles = {};
+try {
+  if (fs.existsSync(PAYER_PROFILES_FILE)) payerProfiles = JSON.parse(fs.readFileSync(PAYER_PROFILES_FILE, "utf8")) || {};
+} catch (e) { console.error("payer-profiles.json load failed:", e.message); }
+const classify = (payer) => classifyPayer(payer, payerProfiles, { internal: internalWallets.set, crawlers: crawlerWalletSet });
+
+const BASE_RPC = process.env.BASE_RPC || "https://base-rpc.publicnode.com";
+async function baseRpc(method, params) {
+  const r = await fetch(BASE_RPC, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+  });
+  if (!r.ok) throw new Error(`rpc ${method} http ${r.status}`);
+  const j = await r.json();
+  if (j.error) throw new Error(`rpc ${method}: ${j.error.message || JSON.stringify(j.error)}`);
+  return j.result;
+}
+
+// Re-derive a settled tx's amount from its Base receipt Transfer log and record a
+// chain-truth correction when telemetry omitted/mispriced it (Q-20261216182925-2).
+async function reconcileTxFromChain(tx) {
+  const t = await resolveUsdcTransfer(tx, { rpcFn: baseRpc, payTo: CANONICAL_PAY_TO });
+  const evidence = `Base receipt block ${t.block}: USDC Transfer ${t.amount_atomic} atoms = ${t.amount_usd} USDC from ${t.payer} to ${t.payee}; decoded by ingest-chain (Q-20261216182925-2)`;
+  const corr = setCorrection(t.tx, t.amount_usd, evidence);
+  return { ...t, correction: corr };
+}
+const reconciling = new Set();
+function scheduleReconcile(tx) {
+  const h = String(tx || "").toLowerCase();
+  if (!/^0x[0-9a-f]{64}$/.test(h) || reconciling.has(h)) return;
+  reconciling.add(h);
+  // Production only: background RPC verify must not keep short-lived test/server
+  // processes alive or add latency to the telemetry ack.
+  if (!COLLECTOR_KEY) { reconciling.delete(h); return; }
+  setTimeout(() => {
+    reconcileTxFromChain(h)
+      .then((r) => console.log(`[chain-reconcile] ${h} -> ${r.amount_usd} USDC (${r.amount_atomic} atoms)`))
+      .catch((e) => console.warn(`[chain-reconcile] ${h} failed: ${e.message}`))
+      .finally(() => reconciling.delete(h));
+  }, 0).unref?.();
+}
+
 app.get("/ledger.json", (_req, res) => {
   const settled = events.filter(e => e.event === "settled");
   const verified = settled.filter(e => Boolean(e.tx)); // TRUTH (Nov 11): only tx-bearing settles count as revenue
   const perService = {};
   const externalPayers = new Set();
-  let totalExternal = 0, totalInternal = 0, internalCount = 0, unattributed = 0, totalUnattributed = 0, totalUnverified = 0;
+  const crawlerPayers = new Set();
+  let totalExternal = 0, totalInternal = 0, totalCrawler = 0, internalCount = 0, crawlerCount = 0, unattributed = 0, totalUnattributed = 0, totalUnverified = 0;
   let lastUpdated = 0;
   const transactions = [];
   for (const e of verified) {
     const amount = settledAmount(e); // chain-verified transfer value when reconciled (TRUTH)
     const corrected = Boolean(chainCorrection(e));
     if (e.ts > lastUpdated) lastUpdated = e.ts;
-    const internal = isInternalPayer(e.payer);
+    const cls = classify(e.payer);
+    const internal = cls.class === "internal";
+    const crawler = cls.class === "crawler";
     const attributed = Boolean(e.payer && e.tx);
     if (!attributed) unattributed += 1;
     if (internal) { totalInternal += amount; internalCount += 1; }
+    else if (crawler) { totalCrawler += amount; crawlerCount += 1; crawlerPayers.add(e.payer.toLowerCase()); }
     else if (attributed) {
       totalExternal += amount;
       externalPayers.add(e.payer.toLowerCase());
     } else totalUnattributed += amount;
-    const s = (perService[e.service] ||= { settled_tx_count: 0, settled_usdc: 0, settled_usdc_external: 0, settled_usdc_internal: 0 });
+    const s = (perService[e.service] ||= { settled_tx_count: 0, settled_usdc: 0, settled_usdc_external: 0, settled_usdc_internal: 0, settled_usdc_crawler: 0 });
     s.settled_tx_count += 1;
     s.settled_usdc = Math.round((s.settled_usdc + amount) * 10000) / 10000;
     if (internal) s.settled_usdc_internal = Math.round((s.settled_usdc_internal + amount) * 10000) / 10000;
+    else if (crawler) s.settled_usdc_crawler = Math.round((s.settled_usdc_crawler + amount) * 10000) / 10000;
     else if (attributed) s.settled_usdc_external = Math.round((s.settled_usdc_external + amount) * 10000) / 10000;
     else s.settled_usdc_unattributed = Math.round(((s.settled_usdc_unattributed || 0) + amount) * 10000) / 10000;
+    const classification = internal ? "internal" : (crawler ? "crawler" : (attributed ? "external" : "unattributed"));
     transactions.push({
       service: e.service, route: e.route, ts: e.ts,
       amount_usd: amount, payer: e.payer || null, tx: e.tx || null,
       amount_source: corrected ? "chain-verified-receipt" : "service-telemetry-list-price",
       quoted_usd: corrected ? (e.price_usd || 0) : undefined,
-      classification: internal ? "internal" : (attributed ? "external" : "unattributed"),
+      classification,
       payer_label: internal
         ? (internalWallets.labels[String(e.payer).toLowerCase()] || "RAEN test")
-        : (attributed ? "external" : "unattributed"),
+        : (crawler ? "crawler (dust-scatter)" : (attributed ? "external" : "unattributed")),
     });
   }
   // unverified = settled events with no tx hash (telemetry-only, not on-chain money)
@@ -104,22 +166,75 @@ app.get("/ledger.json", (_req, res) => {
   }
   const r4 = (n) => Math.round(n * 10000) / 10000;
   res.json({
-    total_settled_usdc: r4(totalExternal + totalInternal + totalUnattributed),
+    total_settled_usdc: r4(totalExternal + totalInternal + totalCrawler + totalUnattributed),
     total_external_usdc: r4(totalExternal),
     total_internal_usdc: r4(totalInternal),
+    total_crawler_usdc: r4(totalCrawler),
     total_unattributed_usdc: r4(totalUnattributed),
     total_unverified_usdc: r4(unverifiedUsd),
     settled_tx_count: verified.length,
     settled_tx_count_unverified: unverifiedCount,
-    settled_tx_count_external: verified.length - internalCount - unattributed,
+    settled_tx_count_external: verified.length - internalCount - crawlerCount - unattributed,
     settled_tx_count_internal: internalCount,
+    settled_tx_count_crawler: crawlerCount,
     settled_tx_count_unattributed: unattributed,
-    note: "Counts include only settlements with an on-chain tx hash (TRUTH law, 2026-11-11).",
+    note: "Counts include only settlements with an on-chain tx hash (TRUTH law, 2026-11-11). Crawler/dust-scatter payers are internal-class (not external revenue).",
     distinct_payers: externalPayers.size,
     distinct_external_payers: externalPayers.size,
+    distinct_crawler_payers: crawlerPayers.size,
     per_service: perService,
     transactions: transactions.slice(-500).reverse(),
     last_updated: lastUpdated || null,
+  });
+});
+
+// RECEIPTS (Tiffany 2026-12-12, OWNER ORDER): per-settlement receipt feed extending
+// /ledger.json. Every row flags whether the payer is a RAEN-owned wallet, so a
+// machine buyer (or a human principal) can tell internal self-test traffic from
+// external revenue without trusting a label. Read-only; no state change.
+app.get("/receipts.json", (_req, res) => {
+  const verified = events.filter(e => e.event === "settled" && Boolean(e.tx));
+  const r4 = (n) => Math.round(n * 10000) / 10000;
+  const receipts = verified.map(e => {
+    const amount = settledAmount(e);
+    const cls = classify(e.payer);
+    const internal = cls.class === "internal";
+    const crawler = cls.class === "crawler";
+    const attributed = Boolean(e.payer && e.tx);
+    const receiptId = crypto.createHash("sha256")
+      .update([e.tx, e.service, e.route, amount, e.payer || ""].join("|"))
+      .digest("hex");
+    return {
+      receipt_id: receiptId,
+      service: e.service,
+      route: e.route,
+      ts: e.ts,
+      amount_usd: amount,
+      amount_source: chainCorrection(e) ? "chain-verified-receipt" : "service-telemetry-list-price",
+      payer: e.payer || null,
+      payer_label: internal
+        ? (internalWallets.labels[String(e.payer).toLowerCase()] || "RAEN test")
+        : (crawler ? "crawler (dust-scatter)" : (attributed ? "external" : "unattributed")),
+      own_wallet: internal,
+      classification: internal ? "internal" : (crawler ? "crawler" : (attributed ? "external" : "unattributed")),
+      tx: e.tx,
+      network: "eip155:8453",
+      asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      pay_to: "0x9b8a27e03ceba490953cda8ab1291c0e13baf72f",
+      explorer: `https://basescan.org/tx/${e.tx}`,
+    };
+  }).reverse();
+  const external = receipts.filter(r => r.classification === "external");
+  const crawler = receipts.filter(r => r.classification === "crawler");
+  res.json({
+    note: "Per-settlement receipts. own_wallet=true means the payer is a RAEN-owned wallet (internal test traffic, NOT revenue). classification=crawler means a known dust-scatter/breadth payer (also NOT external revenue). Only classification=external rows are external revenue.",
+    total_receipts: receipts.length,
+    external_receipts: external.length,
+    crawler_receipts: crawler.length,
+    own_wallet_receipts: receipts.filter(r => r.own_wallet).length,
+    total_external_usdc: r4(external.reduce((a, r) => a + r.amount_usd, 0)),
+    total_crawler_usdc: r4(crawler.reduce((a, r) => a + r.amount_usd, 0)),
+    receipts,
   });
 });
 
@@ -167,6 +282,11 @@ app.post("/events", (req, res) => {
   events.push(ev);
   if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
   persist(ev);
+  // Q-20261216182925-2: a settled event whose telemetry carried no price (route
+  // missing from the service's priceMap) must not stay at 0 forever. Re-derive
+  // the amount from the Base receipt's USDC Transfer log in the background and
+  // record a chain-truth correction (production only; see scheduleReconcile).
+  if (ev.event === "settled" && ev.tx && !ev.price_usd) scheduleReconcile(ev.tx);
   // CLAIMS DELIVERY-BINDING (Staci, 2026-11-24): a tx-bearing settled/delivery
   // event from a SERVICE's own route is delivery evidence — hand it to the
   // storefront binder, which matches it to the watcher order by tx (facilitator
@@ -206,10 +326,14 @@ app.get("/stats", (_req, res) => {
     // TRUTH split (RE-AUDIT Nov 16): internal RAEN-wallet settles must never
     // inflate the headline revenue figure. revenue_usd now counts EXTERNAL
     // tx-verified settles only; internal splits into its own field.
-    const externalVerified = verified.filter(e => !isInternalPayer(e.payer));
-    const internalVerified = verified.filter(e => isInternalPayer(e.payer));
+    // Q-20261216182922: known dust-scatter crawler payers are neither external
+    // revenue nor internal test traffic -> their own bucket.
+    const externalVerified = verified.filter(e => classify(e.payer).class === "external");
+    const internalVerified = verified.filter(e => classify(e.payer).class === "internal");
+    const crawlerVerified = verified.filter(e => classify(e.payer).class === "crawler");
     const revenue = externalVerified.reduce((s, e) => s + settledAmount(e), 0);
     const internalRevenue = internalVerified.reduce((s, e) => s + settledAmount(e), 0);
+    const crawlerRevenue = crawlerVerified.reduce((s, e) => s + settledAmount(e), 0);
     const unverifiedRevenue = list.filter(e => e.event === "settled" && !e.tx)
       .reduce((s, e) => s + settledAmount(e), 0);
     const lat = list.filter(e => e.event === "settled" && e.latency_ms > 0)
@@ -222,6 +346,7 @@ app.get("/stats", (_req, res) => {
       revenue_usd: Math.round(revenue * 10000) / 10000,
       revenue_external_usd: Math.round(revenue * 10000) / 10000,
       revenue_internal_usd: Math.round(internalRevenue * 10000) / 10000,
+      revenue_crawler_usd: Math.round(crawlerRevenue * 10000) / 10000,
       revenue_unverified_usd: Math.round(unverifiedRevenue * 10000) / 10000,
       p50_ms: lat.length ? lat[Math.floor(lat.length / 2)] : null,
       p95_ms: lat.length ? lat[Math.ceil(lat.length * 0.95) - 1] : null,
@@ -558,7 +683,7 @@ certifyX402Server.register(CERTIFY_NETWORK, new ExactEvmScheme());
 const certifyPayment = paymentMiddleware(certifyGateRoutes, certifyX402Server, undefined, undefined, false);
 
 // store the storefront store handle for open-claim counts (wireStorefront returns its store)
-const storefrontStore = wireStorefront(app, { isInternalPayer, collectorKey: COLLECTOR_KEY });
+const storefrontStore = wireStorefront(app, { isInternalPayer, collectorKey: COLLECTOR_KEY, isCrawlerPayer });
 wireClearing(app, () => events);
 
 // CLAIMS DELIVERY-BINDING backfill (Staci, 2026-11-24): re-bind tx-bearing

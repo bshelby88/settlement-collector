@@ -327,7 +327,7 @@ function upsertDeliveryEvidence(store, { service, route, price_usd, payer, tx, p
 // the retired-but-still-served payee get their own cursor and auto-create an
 // order + claim code, so a buyer whose challenge named the legacy wallet is
 // never stranded invisibly.
-async function scanOnce(store, isInternalPayer, deliverFn, log = console.log) {
+async function scanOnce(store, isInternalPayer, deliverFn, log = console.log, isCrawlerPayer = () => false) {
   const head = await headNumber();
 
   // Shared per-log pipeline for BOTH payees. payee:"canonical" | "legacy".
@@ -353,7 +353,7 @@ async function scanOnce(store, isInternalPayer, deliverFn, log = console.log) {
       matched: candidates.length > 0,
       ambiguous: candidates.length > 1,
       candidates: candidates.map(c => c.id),
-      classification: isInternalPayer(payer) ? "internal" : "external",
+      classification: isInternalPayer(payer) ? "internal" : (isCrawlerPayer(payer) ? "crawler" : "external"),
       seen_at: Date.now(),
       delivered: false,
     };
@@ -1272,7 +1272,7 @@ document.getElementById('cf').addEventListener('submit', async (e) => {
 }
 
 // ---------- wiring ----------
-function wireStorefront(app, { isInternalPayer, collectorKey }) {
+function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = () => false }) {
   const store = makeStore();
   const log = (...a) => console.log("[storefront]", ...a);
 
@@ -1453,7 +1453,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey }) {
   async function tick() {
     if (scanning) return;
     scanning = true;
-    try { await scanOnce(store, isInternalPayer, deliver, log); }
+    try { await scanOnce(store, isInternalPayer, deliver, log, isCrawlerPayer); }
     catch (e) { console.error("[storefront] scan failed:", e.message); }
     finally { scanning = false; }
   }
@@ -1738,7 +1738,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey }) {
   app.get("/storefront/scan", (req, res) => {
     if (process.env.REPORT_CRON_SECRET && req.query.secret !== process.env.REPORT_CRON_SECRET)
       return res.status(401).json({ error: "bad secret" });
-    scanOnce(store, isInternalPayer, deliver, log)
+    scanOnce(store, isInternalPayer, deliver, log, isCrawlerPayer)
       .then(r => res.json({ ok: true, ...r }))
       .catch(e => res.status(502).json({ error: e.message }));
   });
