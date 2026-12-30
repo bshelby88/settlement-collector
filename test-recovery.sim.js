@@ -1,6 +1,6 @@
 // Simulation test for manual-pay recovery (Bean, Nov 15 2026).
 // Mocks Base RPC + Resend; drives the real wireStorefront express app:
-//   1. external $0.05 transfer (no catalog match) -> claim code published
+//   1. external $0.03 transfer (no catalog match) -> claim code published
 //   2. $0.007 external dust -> recorded, NO claim (below CLAIM_MIN floor)
 //   3. register(tx05, email) -> ONE credit-confirmation email, credit_recorded
 //   4. re-register same tx -> NO duplicate email
@@ -31,9 +31,9 @@ function addTransfer(tx, block, atomic) {
     data: "0x" + atomic.toString(16).padStart(64, "0"),
   });
 }
-const TX05 = "0x" + "5".repeat(64);      // $0.05 — royal-ruby per-call price, no catalog match
+const TX03 = "0x" + "3".repeat(64);      // $0.03 — no catalog match (outside $0.05 pack tolerance)
 const TXDUST = "0x" + "d".repeat(64);    // $0.007021 — scatter dust
-addTransfer(TX05, H0 - 5, 50000);
+addTransfer(TX03, H0 - 5, 30000);
 addTransfer(TXDUST, H0 - 4, 7021);
 
 let resendCalls = [];
@@ -75,17 +75,17 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   await j(await fetch(base + "/storefront/scan?secret=testsecret")); // force first watcher pass
   await sleep(600); // debounced save flush
   const state = JSON.parse(fs.readFileSync(df + "/storefront.json", "utf8"));
-  assert(state.orders.some(o => o.tx === TX05), "0.05 order stored");
+  assert(state.orders.some(o => o.tx === TX03), "0.03 order stored");
   assert(state.orders.some(o => o.tx === TXDUST), "dust order stored");
-  const o05 = state.orders.find(o => o.tx === TX05);
+  const o05 = state.orders.find(o => o.tx === TX03);
   const oDust = state.orders.find(o => o.tx === TXDUST);
   assert.strictEqual(o05.classification, "external");
   assert.strictEqual(o05.matched, false);
 
-  // 1. claims endpoint lists the $0.05 claim, not the dust
+  // 1. claims endpoint lists the $0.03 claim, not the dust
   let claims = await j(await fetch(base + "/storefront/claims"));
-  const c05 = claims.claims.find(c => c.tx === TX05);
-  assert(c05 && c05.claim_code, "0.05 has claim code in /claims");
+  const c05 = claims.claims.find(c => c.tx === TX03);
+  assert(c05 && c05.claim_code, "0.03 has claim code in /claims");
   assert(!claims.claims.some(c => c.tx === TXDUST), "dust not claimable");
   const CLAIM = c05.claim_code;
 
@@ -93,7 +93,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   resendCalls = [];
   let r = await j(await fetch(base + "/storefront/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tx_or_intent: TX05, email: "buyer@example.org" }),
+    body: JSON.stringify({ tx_or_intent: TX03, email: "buyer@example.org" }),
   }));
   assert.strictEqual(r.ok, true, "register ok");
   assert.strictEqual(r.credit_recorded, true, "credit recorded on first register");
@@ -112,14 +112,14 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const sentAfterFirst = resendCalls.length;
   r = await j(await fetch(base + "/storefront/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tx_or_intent: TX05, email: "buyer@example.org" }),
+    body: JSON.stringify({ tx_or_intent: TX03, email: "buyer@example.org" }),
   }));
   await sleep(300);
   assert.strictEqual(resendCalls.length, sentAfterFirst, "no duplicate credit email on re-register");
 
   // credit-recorded order drops out of open claims
   claims = await j(await fetch(base + "/storefront/claims"));
-  assert(!claims.claims.some(c => c.tx === TX05), "claimed order leaves open claims");
+  assert(!claims.claims.some(c => c.tx === TX03), "claimed order leaves open claims");
 
   // 2. dust: no claim code, not claimable
   const state2 = JSON.parse(fs.readFileSync(df + "/storefront.json", "utf8"));

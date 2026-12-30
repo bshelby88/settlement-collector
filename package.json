@@ -4,7 +4,8 @@
   "description": "RAEN fleet settlement telemetry collector — per-service paid-route events, funnel stats, revenue rollup",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node test-recovery.sim.js && node test_machine_register.sim.js && node test-chain-truth.sim.js && node test-usdc-crawler.sim.js && node test-subscriptions.sim.js && node test-pack-credit.sim.js"
   },
   "dependencies": {
     "@x402/core": "^2.31.0",

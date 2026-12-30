@@ -52,6 +52,13 @@ function loadSkillsContent() {
 }
 const SKILLS = loadSkillsContent();
 
+// Multi-use call packs (Q-20261209215158). A catalog product declaring
+// credit_calls grants that many X-RAEN-CREDIT redemptions on one order.
+// Pack price is the service's own 402 price (default 10x its unit price);
+// expiry is enforced on both verify and redeem.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PACK_CREDIT_TTL_DAYS = Number(process.env.PACK_CREDIT_TTL_DAYS || 365);
+
 // Catalog — exact prices in whole USDC. Delivery built per product.
 const CATALOG = {
   "dispute-package": {
@@ -62,6 +69,12 @@ const CATALOG = {
     name: "Contract Review", price_usd: 19,
     blurb: "Contract-eye review credit + redemption instructions",
     default_product: true, // bare $19 transfers resolve here when no hint; Contract Watch buyers register with product=contract-watch
+  },
+  "contract-eye-pack-10": {
+    name: "Contract Eye 10-Call Pack", price_usd: 0.05,
+    blurb: "10 prepaid Contract-eye analyses; one X-RAEN-CREDIT code decremented one call per redeem",
+    credit_calls: 10,
+    credit_ttl_days: PACK_CREDIT_TTL_DAYS,
   },
   "contract-watch": {
     name: "Contract Watch (30-day)", price_usd: 19,
@@ -96,6 +109,65 @@ const priceToAtomic = (usd) => BigInt(Math.round(usd * 1e6));
 // match no catalog price get a self-serve claim code instead of silence.
 // Below the floor (e.g. $0.007 scatter dust) is recorded but not claimable.
 const CLAIM_MIN_ATOMIC = 10000n;
+
+// ---------- multi-use pack credit helpers (Q-20261209215158) ----------
+function packTtlDays(product) {
+  const d = Number(product && product.credit_ttl_days);
+  return d > 0 ? d : PACK_CREDIT_TTL_DAYS;
+}
+
+// Materialize the pack's call counter on an order. Idempotent: an existing
+// counter/expiry is never reset, so redeems cannot refill the pack.
+function ensurePackCredit(order, now = Date.now()) {
+  if (!order) return false;
+  const product = order.product ? CATALOG[order.product] : null;
+  if (!product || !(Number(product.credit_calls) > 0)) return false;
+  let changed = false;
+  if (!(Number(order.calls_total) > 0)) {
+    order.calls_total = Number(product.credit_calls);
+    order.calls_remaining = Number(product.credit_calls);
+    changed = true;
+  }
+  if (order.calls_remaining == null || !Number.isFinite(Number(order.calls_remaining))) {
+    order.calls_remaining = Number(order.calls_total);
+    changed = true;
+  }
+  if (!order.credit_expires_at) {
+    order.credit_expires_at = new Date(now + packTtlDays(product) * DAY_MS).toISOString();
+    changed = true;
+  }
+  return changed;
+}
+
+function creditSnapshot(order, now = Date.now()) {
+  const multiUse = Boolean(order && Number(order.calls_total) > 0);
+  if (!multiUse) {
+    return {
+      multi_use: false,
+      calls_total: null,
+      calls_remaining: null,
+      expires_at: null,
+      expired: false,
+      exhausted: Boolean(order && order.credit_redeemed),
+      redeemed: Boolean(order && order.credit_redeemed),
+    };
+  }
+  const total = Number(order.calls_total);
+  const remaining = Math.max(0, Number(order.calls_remaining) || 0);
+  const expiresAt = order.credit_expires_at || null;
+  const expMs = expiresAt ? Date.parse(expiresAt) : NaN;
+  const expired = Number.isFinite(expMs) && expMs <= now;
+  const exhausted = remaining <= 0;
+  return {
+    multi_use: true,
+    calls_total: total,
+    calls_remaining: remaining,
+    expires_at: expiresAt,
+    expired,
+    exhausted,
+    redeemed: exhausted || Boolean(order.credit_redeemed),
+  };
+}
 
 // ---------- data store ----------
 function loadState() {
@@ -357,6 +429,7 @@ async function scanOnce(store, isInternalPayer, deliverFn, log = console.log, is
       seen_at: Date.now(),
       delivered: false,
     };
+    if (product) ensurePackCredit(order);
     if (payee === "legacy") {
       // Stranding watch: publish the claim code up-front. The claim code is
       // derivable from the tx hash anyway (RAEN-<sha256(tx)[:10]>), so this
@@ -510,6 +583,21 @@ Sincerely,
 <h2>3. Tips for the best review</h2>
 <ul><li>Include every page and every amendment — partial contracts produce partial reviews.</li>
 <li>One credit = one contract. Reply to this email if you need a second credit added to this purchase.</li></ul>`;
+  } else if (product.id === "contract-eye-pack-10") {
+    ensurePackCredit(order, Date.now());
+    const code = claimCode(order.tx);
+    title = "Your Contract Eye 10-Call Pack";
+    body = `
+<h2>1. Your Contract-eye 10-call credit</h2>
+<p>Code: <code style="font-size:1.1em">${code}</code> — ${order.calls_total || product.credit_calls || 10} calls; expires ${esc(order.credit_expires_at || "365 days from purchase")}</p>
+<h2>2. How to redeem all 10 calls</h2>
+<ol>
+<li>Endpoint: <code>POST https://contract-eye-x402.fly.dev/api/analyze-contract</code></li>
+<li>Header: <code>X-RAEN-CREDIT: ${code}</code> — reuse this same code for each call. Each accepted call decrements the pack by exactly 1.</li>
+<li>Body: <code>{"text": "&lt;50-50000 chars of contract text&gt;"}</code></li>
+<li>The response includes <code>X-RAEN-CREDIT-REMAINING</code> so you can track the balance. The 11th call — or any call after expiry — is rejected with HTTP 402.</li>
+</ol>
+<p>Verify the balance any time: <code>GET https://settlement-collector.fly.dev/storefront/credits/${code}</code></p>`;
   } else if (product.id === "market-intel-pack") {
     title = "Your Market Intel Pack";
     body = `
@@ -1402,6 +1490,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
     }
     order.product = product.id;
     order.product_name = product.name;
+    ensurePackCredit(order);
     // MACHINE-FIRST LAW: webhook-channel registration → receipt POSTs to the
     // machine's callback_url; no email is ever involved.
     const reg = store.lookupRegistration(order);
@@ -1472,7 +1561,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
         lookup_your_payment: "GET /storefront/claims?tx=<your tx hash>  OR  GET /storefront/claims?payer=<your wallet address>",
         claim_code_note: "Your claim code is derivable from your tx: RAEN-<sha256(tx)[:10] uppercase> — lookup confirms it.",
         register_for_delivery: "POST /storefront/register {tx_or_intent: <tx or payer address>, email: <you> | callback_url: <https machine endpoint>, product?: <catalog id>}",
-        credits_verify: "GET /storefront/credits/<claim code> — verify a prepaid credit (one-time redeem: POST /storefront/credits/<code>/redeem)",
+        credits_verify: "GET /storefront/credits/<claim code> — verify a prepaid credit; POST /storefront/credits/<code>/redeem consumes one call (one-time SKUs stop at 1; pack SKUs carry calls_total/calls_remaining and reject expired, exhausted, or replayed redeems)",
         legacy_payee_watch: "Transfers to the retired treasury 0x7861db4efc14a1ed5dd8c96c528a3796560f1393 are ALSO tracked (auto order + claim code) — see /storefront/legacy-watch",
         contact: "ops@royalruby.io",
       },
@@ -1514,7 +1603,10 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
         const rec = store.state.delivered[o.tx] || null;
         const claimable = Boolean(o.matched || o.claim_code ||
           (o.classification === "external" && Number(o.amount_usd || 0) >= 0.01));
-        const state = o.credit_redeemed ? "credit_redeemed"
+        ensurePackCredit(o);
+        const cs = creditSnapshot(o);
+        const state = cs.expired ? "credit_expired"
+          : cs.redeemed ? "credit_redeemed"
           : o.delivered ? "delivered"
           : claimable ? "open"
           : "recorded";
@@ -1530,6 +1622,11 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
           delivered: Boolean(o.delivered),
           delivery_channel: rec ? (rec.channel || (rec.kind === "route-delivery" ? "route-delivery" : (rec.kind === "credit-confirmation" ? "credit-confirmation" : "email"))) : (o.delivered ? "email" : null),
           credit_redeemed: Boolean(o.credit_redeemed),
+          multi_use: cs.multi_use,
+          calls_total: cs.calls_total,
+          calls_remaining: cs.calls_remaining,
+          credit_expires_at: cs.expires_at,
+          credit_expired: cs.expired,
           registered: Boolean(store.lookupEmail(o) || (store.lookupRegistration(o) || {}).callback_url),
           state, seen_at: o.seen_at,
         };
@@ -1537,7 +1634,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       return res.json({
         found: claims.length > 0, lookup_by: txQ ? "tx" : "payer",
         claims,
-        note: "open claim? register at /storefront/register with your tx hash (or payer address) + email, or callback_url for machine delivery. redeemed credits are one-time.",
+        note: "open claim? register at /storefront/register with your tx hash (or payer address) + email, or callback_url for machine delivery. Single-call credits are one-time; pack credits report calls_remaining and reject expired or exhausted reuse.",
         resolve_url: "https://settlement-collector.fly.dev/storefront/register",
         credits_verify_url: "https://settlement-collector.fly.dev/storefront/credits/<code>",
         legacy_payee_watch: "transfers to the retired payee 0x7861db4efc14a1ed5dd8c96c528a3796560f1393 are tracked too — if your challenge named that wallet, your payment is still here; this lookup finds it.",
@@ -1678,11 +1775,11 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
     res.json({ ok: true, delivered: false, note: "email registered — delivery fires when the matching on-chain payment is observed" });
   });
 
-  // Credit authority (Bean, 2026-11-16): the claim code (RAEN-<sha256(tx)[:10]>) is
-  // the prepaid SKU's machine redemption key. GET verifies; POST redeems one-time.
-  // The paid services (contract-eye, tradingagents) call redeem here before serving
-  // a prepaid call instead of collecting x402 payment — this is what makes the
-  // delivery copy's X-RAEN-CREDIT promise REAL instead of fiction.
+  // Credit authority (Bean, 2026-11-16; multi-use packs Q-20261209215158): the
+  // claim code (RAEN-<sha256(tx)[:10]>) is the prepaid SKU's machine redemption
+  // key. One-time products keep credit_redeemed; pack products carry calls_total
+  // + calls_remaining and decrement by exactly 1 per redeem until exhausted or
+  // expired. GET verifies without consuming.
   function orderByCode(code) {
     const want = String(code || "").trim().toUpperCase();
     if (!/^RAEN-[0-9A-F]{10}$/.test(want)) return null;
@@ -1693,21 +1790,58 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
     if (!order) return res.status(404).json({ ok: false, error: "unknown credit code" });
     if (!order.delivered && !order.matched && order.classification !== "external")
       return res.status(404).json({ ok: false, error: "credit not backed by a paid order" });
+    if (ensurePackCredit(order)) store.save();
+    const snap = creditSnapshot(order);
     res.json({ ok: true, product: order.product || order.product_name || null, product_name: order.product_name || null,
-      amount_usd: order.amount_usd || null, tx: order.tx, redeemed: Boolean(order.credit_redeemed) });
+      amount_usd: order.amount_usd || null, tx: order.tx,
+      redeemed: snap.redeemed, exhausted: snap.exhausted, multi_use: snap.multi_use,
+      calls_total: snap.calls_total, calls_remaining: snap.calls_remaining,
+      expires_at: snap.expires_at, expired: snap.expired });
   });
   app.post("/storefront/credits/:code/redeem", (req, res) => {
     const order = orderByCode(req.params.code);
     if (!order) return res.status(404).json({ ok: false, error: "unknown credit code" });
     if (!order.delivered && !order.matched && order.classification !== "external")
       return res.status(404).json({ ok: false, error: "credit not backed by a paid order" });
+    ensurePackCredit(order);
+    const snap = creditSnapshot(order);
+    if (snap.expired)
+      return res.status(409).json({ ok: false, error: "credit expired", expired: true,
+        expires_at: snap.expires_at, product: order.product || order.product_name || null,
+        calls_remaining: snap.calls_remaining });
+    const agentId = String((req.body || {}).agent_id || "unknown").slice(0, 80);
+    if (snap.multi_use) {
+      if (snap.redeemed || snap.calls_remaining <= 0)
+        return res.status(409).json({ ok: false, error: "credit exhausted", exhausted: true,
+          product: order.product || order.product_name || null,
+          calls_total: snap.calls_total, calls_remaining: 0 });
+      order.calls_remaining = snap.calls_remaining - 1;
+      order.credit_redemptions = Array.isArray(order.credit_redemptions) ? order.credit_redemptions : [];
+      order.credit_redemptions.push({ at: new Date().toISOString(), agent_id: agentId,
+        calls_remaining: order.calls_remaining });
+      if (order.credit_redemptions.length > 100)
+        order.credit_redemptions = order.credit_redemptions.slice(-100);
+      if (!order.credit_redeemed_at) order.credit_redeemed_at = new Date().toISOString();
+      if (order.calls_remaining === 0) {
+        order.credit_redeemed = true;
+        order.credit_exhausted_at = new Date().toISOString();
+      }
+      store.save();
+      log(`pack credit ${claimCode(order.tx)} redeemed (${order.product || "unresolved"}) by ${agentId} — ${order.calls_remaining}/${snap.calls_total} remaining`);
+      return res.json({ ok: true, product: order.product || order.product_name || null,
+        product_name: order.product_name || null, tx: order.tx,
+        multi_use: true, calls_total: snap.calls_total, calls_remaining: order.calls_remaining,
+        expires_at: snap.expires_at });
+    }
     if (order.credit_redeemed)
-      return res.status(409).json({ ok: false, error: "credit already redeemed", redeemed_at: order.credit_redeemed_at, product: order.product || order.product_name || null });
+      return res.status(409).json({ ok: false, error: "credit already redeemed",
+        redeemed_at: order.credit_redeemed_at, product: order.product || order.product_name || null });
     order.credit_redeemed = true;
     order.credit_redeemed_at = new Date().toISOString();
     store.save();
-    log(`credit ${claimCode(order.tx)} redeemed (${order.product || order.product_name || "unresolved"}) by ${String((req.body || {}).agent_id || "unknown").slice(0, 80)}`);
-    res.json({ ok: true, product: order.product || order.product_name || null, product_name: order.product_name || null, tx: order.tx });
+    log(`credit ${claimCode(order.tx)} redeemed (${order.product || order.product_name || "unresolved"}) by ${agentId}`);
+    res.json({ ok: true, product: order.product || order.product_name || null,
+      product_name: order.product_name || null, tx: order.tx });
   });
 
   // POST /storefront/ops/credit-rearm — fleet-ops only (X-COLLECTOR-KEY).
@@ -1725,8 +1859,26 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
     if (!reason) return res.status(400).json({ ok: false, error: "reason required (audit trail)" });
     const order = store.state.orders.find(o => String(o.tx).toLowerCase() === tx);
     if (!order) return res.status(404).json({ ok: false, error: "tx not found" });
-    if (!order.credit_redeemed) return res.status(409).json({ ok: false, error: "credit is not redeemed" });
+    ensurePackCredit(order);
+    const snap = creditSnapshot(order);
     order.credit_history = order.credit_history || [];
+    if (snap.multi_use) {
+      if (!snap.exhausted && !snap.expired)
+        return res.status(409).json({ ok: false, error: "pack credit still has calls remaining" });
+      order.credit_history.push({ calls_remaining_before: snap.calls_remaining,
+        expired_before: snap.expired, rearmed_at: new Date().toISOString(), reason });
+      order.calls_remaining = snap.calls_total;
+      order.credit_expires_at = new Date(Date.now() + packTtlDays(CATALOG[order.product] || {}) * DAY_MS).toISOString();
+      order.credit_redeemed = false;
+      delete order.credit_redeemed_at;
+      delete order.credit_exhausted_at;
+      store.save();
+      log(`pack credit re-arm for tx ${tx}: ${snap.calls_total} calls restored — ${reason}`);
+      return res.json({ ok: true, tx, claim_code: order.claim_code || claimCode(order.tx),
+        calls_total: order.calls_total, calls_remaining: order.calls_remaining,
+        expires_at: order.credit_expires_at, credit_history: order.credit_history });
+    }
+    if (!order.credit_redeemed) return res.status(409).json({ ok: false, error: "credit is not redeemed" });
     order.credit_history.push({ redeemed_at: order.credit_redeemed_at || null, rearmed_at: new Date().toISOString(), reason });
     order.credit_redeemed = false;
     delete order.credit_redeemed_at; // preserved in credit_history
@@ -1944,4 +2096,4 @@ mark up 2-3x. First 10 letters free so you can see the quality."</p>
   return store;
 }
 
-module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, verifiedTxFor, ONBOARD_ROUTES, ADJACENT };
+module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
