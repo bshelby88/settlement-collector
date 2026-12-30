@@ -107,10 +107,18 @@ assert.strictEqual(settledAmount({ tx: "0x" + "e".repeat(64), price_usd: 0 }), 0
   assert.ok(list.includes("0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494"));
   assert.ok(list.includes("0x35112b3096f50114acd79ab2c0abf059209e3f88"));
   assert.ok(list.includes("0xaec21686e15645388bc79973b0c84232f25bd7a1"));
+  // 2026-12-30: sixth dust-scatter payer + the two wallets it funded
+  assert.ok(list.includes("0xeda6e1203f26d0e68a0d57c10317ae03a093d776"));
+  assert.ok(list.includes("0xe9a66cff574dec4115d1b9007311f19f22e21f19"));
+  assert.ok(list.includes("0x8190ee92eb5ec5b7ad2cb3cd4634b32977650f73"));
   assert.ok(list.every(a => ADDR_RE.test(a)), "all lowercase 0x+40 hex");
   const withEnv = loadCrawlerWallets({ file: path.join(__dirname, "crawler-wallets.json"), env: "0xABCDEF0000000000000000000000000000000001, not-an-address" });
   assert.ok(withEnv.includes("0xabcdef0000000000000000000000000000000001"), "env entries normalized + merged");
-  assert.strictEqual(withEnv.length, 4, "invalid env entry ignored");
+  assert.strictEqual(withEnv.length, list.length + 1, "invalid env entry ignored");
+  // Every known crawler payer classifies as crawler, never external
+  for (const c of list) {
+    assert.strictEqual(classifyPayer(c, {}, { internal: new Set(), crawlers: list }).class, "crawler", c + " must classify crawler");
+  }
 
   // ---- payer-class: internal > manual crawler > profiled crawler > external ----
   const crawler = "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494";
