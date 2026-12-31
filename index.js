@@ -30,6 +30,7 @@ const { ingestTx, resolveUsdcTransfer } = require("./ingest-chain");
 const { wireHitBeacon } = require("./hit-beacon");
 // Q-20261231090650: cap only challenge events; never evict settled/delivery/failed
 const { DEFAULT_MAX_CHALLENGES, countChallenges, trimEvents, parseEventLog } = require("./event-window");
+const { createChainInboundScanner } = require("./chain-inbound-runner");
 
 const PORT = process.env.PORT || 3000;
 const COLLECTOR_KEY = process.env.COLLECTOR_KEY || "";
@@ -275,6 +276,46 @@ function persist(ev) {
     fs.appendFileSync(DATA_FILE, JSON.stringify(ev) + "\n");
   } catch (e) { /* volume absent — memory-only, fine */ }
 }
+
+// CHAIN-INBOUND BACKFILL (Q-20261231090650): the ledger is telemetry-first, so a
+// Base USDC payment to the treasury from a service that emits no telemetry event
+// was invisible (34 transfers / 0.137348 USDC missing since the 2026-12-16
+// register). This scanner pages eth_getLogs (50k-block chunks) over USDC Transfer
+// logs with `to` = canonical payee and records any unseen tx as a settled event
+// (service "chain-inbound", source "chain-scan"). Cursor: /data/chain-inbound-cursor.json.
+const CHAIN_INBOUND_CURSOR = path.join("/data", "chain-inbound-cursor.json").replace(/\//g, path.sep);
+const CHAIN_INBOUND_INTERVAL_MS = Number(process.env.CHAIN_INBOUND_INTERVAL_MS) || 1800000;
+const CHAIN_INBOUND_CHUNKS = Number(process.env.CHAIN_INBOUND_CHUNKS_PER_RUN) || 40;
+const CHAIN_INBOUND_START_BLOCK = process.env.CHAIN_INBOUND_START_BLOCK
+  ? Number(process.env.CHAIN_INBOUND_START_BLOCK) : null;
+const chainInbound = createChainInboundScanner({
+  events: () => events,
+  recordEvent,
+  persist,
+  rpcFn: baseRpc,
+  payee: CANONICAL_PAY_TO,
+  cursorFile: CHAIN_INBOUND_CURSOR,
+  confirmations: Number(process.env.CHAIN_INBOUND_CONFIRMATIONS) || 10,
+  maxChunksPerRun: CHAIN_INBOUND_CHUNKS,
+  startBlock: CHAIN_INBOUND_START_BLOCK,
+  log: console,
+});
+
+app.get("/ops/chain-inbound", (_req, res) => res.json({
+  note: "Base USDC inbound chain scan (Q-20261231090650): records inbound transfers with no telemetry event as settled events (service chain-inbound, source chain-scan).",
+  payee: CANONICAL_PAY_TO,
+  running: chainInbound.isRunning(),
+  cursor: chainInbound.state,
+}));
+app.post("/ops/chain-inbound/scan", async (req, res) => {
+  const secret = REPORT_CRON_SECRET || COLLECTOR_KEY;
+  if (!secret) return res.status(503).json({ ok: false, error: "chain-inbound endpoint unconfigured" });
+  const supplied = req.get("x-report-secret") || req.get("x-collector-key") || "";
+  if (supplied !== secret) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const b = req.body || {};
+  const out = await chainInbound.run({ fromBlock: b.fromBlock, toBlock: b.toBlock, maxChunks: b.maxChunks });
+  res.status(out.ok ? 200 : 500).json(out);
+});
 
 app.get("/health", (_req, res) => res.json({
   status: "ok", service: "settlement-collector", events: events.length,
@@ -855,5 +896,15 @@ app.post("/connector-signup", (req, res) => {
   res.json({ ok: true, next: "connector terms + tracked link sent within one business day" });
 });
 
-app.listen(PORT, () => console.log(`settlement-collector on ${PORT}, ${events.length} events restored`))
+app.listen(PORT, () => {
+  console.log(`settlement-collector on ${PORT}, ${events.length} events restored`);
+  // Q-20261231090650: chain-inbound backfill runs only where the collector is
+  // actually configured (COLLECTOR_KEY set = production), same guard as
+  // scheduleReconcile. First run shortly after boot, then every 30 min.
+  if (COLLECTOR_KEY) {
+    const kick = () => chainInbound.run().catch((e) => console.warn(`[chain-inbound] run failed: ${e.message}`));
+    setTimeout(kick, 5000).unref?.();
+    setInterval(kick, CHAIN_INBOUND_INTERVAL_MS).unref?.();
+  }
+})
   .on("error", (e) => { console.error(`listen error on ${PORT}: ${e.message}`); process.exit(1); });

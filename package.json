@@ -1,11 +1,11 @@
 {
   "name": "settlement-collector",
   "version": "1.0.0",
-  "description": "RAEN fleet settlement telemetry collector — per-service paid-route events, funnel stats, revenue rollup",
+  "description": "RAEN fleet settlement telemetry collector \u2014 per-service paid-route events, funnel stats, revenue rollup",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node test-recovery.sim.js && node test_machine_register.sim.js && node test-chain-truth.sim.js && node test-usdc-crawler.sim.js && node test-subscriptions.sim.js && node test-pack-credit.sim.js && node test-orders-endpoint.sim.js && node test-hit-ua-class.sim.js && node test-event-window.sim.js"
+    "test": "node test-recovery.sim.js && node test_machine_register.sim.js && node test-chain-truth.sim.js && node test-usdc-crawler.sim.js && node test-subscriptions.sim.js && node test-pack-credit.sim.js && node test-orders-endpoint.sim.js && node test-hit-ua-class.sim.js && node test-event-window.sim.js && node test-chain-inbound.sim.js"
   },
   "dependencies": {
     "@x402/core": "^2.31.0",
