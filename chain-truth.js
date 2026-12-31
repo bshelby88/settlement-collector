@@ -70,6 +70,17 @@ function settledAmount(e) {
   return 0;
 }
 
+// True when an event's amount came from the Base receipt / Transfer log rather
+// than from service list-price telemetry: either a manual chain correction
+// exists for its tx, or the event was recorded by the chain scanner itself
+// (chain-inbound-runner sets source="chain-scan" and
+// amount_source="chain-verified-receipt").
+function isChainSourced(e) {
+  if (!e) return false;
+  if (chainCorrection(e)) return true;
+  return e.amount_source === "chain-verified-receipt" || e.source === "chain-scan";
+}
+
 function listCorrections() {
   return JSON.parse(JSON.stringify(corrections));
 }
@@ -94,4 +105,4 @@ function setCorrection(tx, amount_usd, evidence) {
   return { ok: true, tx: t, amount_usd: amt };
 }
 
-module.exports = { settledAmount, chainCorrection, setCorrection, listCorrections };
+module.exports = { settledAmount, chainCorrection, setCorrection, listCorrections, isChainSourced };

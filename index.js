@@ -19,7 +19,7 @@ const { wireStorefront } = require("./storefront");
 const { wireClearing } = require("./clearing");
 // CHAIN TRUTH (CROWN 2026-11-26, LEDGER-AMOUNT-CHAIN-DRIFT): revenue figures
 // come from receipt-verified transfer values, never from telemetry list price.
-const { settledAmount, chainCorrection, setCorrection, listCorrections } = require("./chain-truth");
+const { settledAmount, chainCorrection, setCorrection, listCorrections, isChainSourced } = require("./chain-truth");
 // Q-20261216182925-2: canonical BigInt USDC decoding (log data -> atoms -> USD)
 // Q-20261216182922: crawler/dust-scatter payer registry + classifier
 const { parseUsdAmount } = require("./usdc-amount");
@@ -158,7 +158,7 @@ app.get("/ledger.json", (_req, res) => {
     transactions.push({
       service: e.service, route: e.route, ts: e.ts,
       amount_usd: amount, payer: e.payer || null, tx: e.tx || null,
-      amount_source: corrected ? "chain-verified-receipt" : "service-telemetry-list-price",
+      amount_source: isChainSourced(e) ? "chain-verified-receipt" : "service-telemetry-list-price",
       quoted_usd: corrected ? (e.price_usd || 0) : undefined,
       classification,
       payer_label: internal
@@ -217,7 +217,7 @@ app.get("/receipts.json", (_req, res) => {
       route: e.route,
       ts: e.ts,
       amount_usd: amount,
-      amount_source: chainCorrection(e) ? "chain-verified-receipt" : "service-telemetry-list-price",
+      amount_source: isChainSourced(e) ? "chain-verified-receipt" : "service-telemetry-list-price",
       payer: e.payer || null,
       payer_label: internal
         ? (internalWallets.labels[String(e.payer).toLowerCase()] || "RAEN test")
