@@ -30,7 +30,7 @@ const BOT_RULES = [
   {
     kind: "ai-crawler",
     label: "ai-crawler",
-    re: /\bgptbot\b|\boai-searchbot\b|\bchatgpt-user\b|\bchatgpt\b|\bclaudebot\b|\bclaude-user\b|\bclaude-searchbot\b|\banthropic-ai\b|\bperplexitybot\b|\bperplexity-user\b|\bccbot\b|\bcohere-ai\b|\bmeta-externalagent\b|\bmeta-externalfetcher\b|\bapplebot-extended\b|\bgoogle-extended\b|\bbytespider\b|\bdiffbot\b|\byoubot\b|\bmistralai-user\b|\bduckassistbot\b|\bai2bot\b|\bimagesiftbot\b|\bomgilibot\b|\bomgili\b|\btimpibot\b|\bvelenpublicwebcrawler\b|\bwebzio-extended\b|\bpiplbot\b|\bkagibot\b|\bpangu?bot\b/i,
+    re: /\bgptbot\b|\boai-searchbot\b|\bchatgpt-user\b|\bchatgpt\b|\bclaudebot\b|\bclaude-user\b|\bclaude-searchbot\b|\banthropic-ai\b|\bperplexitybot\b|\bperplexity-user\b|\bccbot\b|\bcohere-ai\b|\bmeta-externalagent\b|\bmeta-externalfetcher\b|\bmeta-webindexer\b|\bapplebot-extended\b|\bgoogle-extended\b|\bbytespider\b|\bdiffbot\b|\byoubot\b|\bmistralai-user\b|\bduckassistbot\b|\bai2bot\b|\bimagesiftbot\b|\bomgilibot\b|\bomgili\b|\btimpibot\b|\bvelenpublicwebcrawler\b|\bwebzio-extended\b|\bpiplbot\b|\bkagibot\b|\bpangu?bot\b/i,
   },
   {
     kind: "search-crawler",
