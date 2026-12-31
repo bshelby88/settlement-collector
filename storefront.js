@@ -1574,16 +1574,30 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
     // OLDEST 200 orders and silently hid every order after the 200th (newest-first list,
     // tail = oldest). Now the newest `limit` orders are returned (default 200, max 5000).
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 5000);
-    const orders = store.state.orders.slice().reverse().slice(0, limit).map(o => ({
-      ...o,
-      payee: o.payee || "canonical", // pre-watch orders are canonical by construction
-      email: o.email || (store.lookupEmail(o) || null),
-    }));
+    const orders = store.state.orders.slice().reverse().slice(0, limit).map(o => {
+      const out = {
+        ...o,
+        payee: o.payee || "canonical", // pre-watch orders are canonical by construction
+        email: o.email || (store.lookupEmail(o) || null),
+      };
+      // Read-time reclassification (2026-12-31): `classification` is stored when the order is
+      // first matched, so a payer added to crawler-wallets.json later left its older orders
+      // labelled "external" while /ledger.json already classed them "crawler". Report the
+      // ledger's class here too so the two collector views cannot disagree.
+      if (out.classification === "external" && isCrawlerPayer(out.payer)) {
+        out.classification_stored = "external";
+        out.classification = "crawler";
+      }
+      return out;
+    });
+    const byClass = {};
+    for (const o of orders) byClass[o.classification] = (byClass[o.classification] || 0) + 1;
     res.json({
       total_orders: store.state.orders.length,
       returned: orders.length,
       limit,
       matched: store.state.orders.filter(o => o.matched).length,
+      counts_by_classification: byClass,
       orders,
     });
   });

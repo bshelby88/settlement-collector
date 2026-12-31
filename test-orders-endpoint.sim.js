@@ -20,12 +20,15 @@ const { wireStorefront } = require("./storefront.js");
 const dir = process.env.STOREFRONT_DATA_FILE;
 fs.mkdirSync(dir, { recursive: true });
 const N = 250;
+const CRAWLER = "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494"; // in crawler-wallets.json
 const orders = [];
 for (let i = 0; i < N; i++) {
   orders.push({
     tx: "0x" + String(i).padStart(64, "0"),
     block: 1000 + i,
-    payer: "0x" + "a".repeat(40),
+    // the last 10 orders were stored as "external" but come from a payer that was
+    // added to crawler-wallets.json afterwards -> the endpoint must report "crawler"
+    payer: i >= N - 10 ? CRAWLER : "0x" + "a".repeat(40),
     payee: "canonical",
     amount_atomic: "5000",
     amount_usd: 0.005,
@@ -39,7 +42,7 @@ fs.writeFileSync(path.join(dir, "storefront.json"), JSON.stringify({ orders }));
 
 const app = express();
 app.use(express.json({ limit: "256kb" }));
-wireStorefront(app, { isInternalPayer: () => false });
+wireStorefront(app, { isInternalPayer: () => false, isCrawlerPayer: (p) => String(p).toLowerCase() === CRAWLER });
 const srv = app.listen(0);
 const base = "http://127.0.0.1:" + srv.address().port;
 const get = async (p) => (await fetch(base + p)).json();
@@ -66,6 +69,14 @@ const get = async (p) => (await fetch(base + p)).json();
 
   const clamp = await get("/storefront/orders?limit=99999");
   assert.strictEqual(clamp.limit, 5000, "limit clamps to 5000");
+
+  // read-time reclassification: stored "external" + payer now on the crawler list -> "crawler"
+  const rc = d.orders.filter(o => o.classification === "crawler");
+  assert.strictEqual(rc.length, 10, "10 orders from the crawler payer reported as crawler");
+  assert(rc.every(o => o.classification_stored === "external"), "stored class is preserved in classification_stored");
+  assert.strictEqual(d.counts_by_classification.crawler, 10, "counts_by_classification.crawler = 10");
+  assert.strictEqual(d.counts_by_classification.external, 190, "counts_by_classification.external = 190");
+  assert.strictEqual(d.orders.filter(o => o.classification === "external" && o.payer === CRAWLER).length, 0, "no crawler payer left labelled external");
 
   srv.close();
   console.log("ALL STOREFRONT ORDERS ENDPOINT CHECKS PASS (5/5)");
