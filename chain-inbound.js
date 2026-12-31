@@ -106,4 +106,28 @@ async function blockAtTimestamp(getBlock, tsMs) {
   return lo;
 }
 
-module.exports = { DEFAULT_CHUNK_BLOCKS, topicForAddress, aggregateInbound, scanInbound, blockAtTimestamp };
+// Coverage summary for /ledger.json (Q-20261216182925).
+// The chain-inbound scan records Base USDC transfers to the payee from `start_block`
+// forward. Transfers before start_block are only in the ledger when a service emitted
+// telemetry, so totals are a FLOOR before `start_block`: expose that boundary to every
+// reader instead of letting the ledger look all-time (the 2026-12-16 register found
+// 35 pre-register transfers / 0.276123 USDC with no collector event).
+function chainCoverage(state) {
+  const st = state || {};
+  const n = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const start = n(st.start_block);
+  const last = n(st.last_scanned_block);
+  const note = start == null
+    ? "Chain-inbound scan has not started: the ledger is telemetry-only and totals are a FLOOR (older inbound transfers without service telemetry are not counted)."
+    : `Ledger is chain-complete for Base blocks >= ${start} (Base USDC Transfer logs to the payee, scanned through block ${last == null ? "?" : last}). Totals are a FLOOR for blocks before ${start}: older inbound transfers without service telemetry are not counted here. All-time chain inbound: RAEN/ops/SETTLEMENT-REGISTER.md.`;
+  return {
+    complete_from_block: start,
+    last_scanned_block: last,
+    updated_at: st.updated_at || null,
+    recorded_total: Number(st.recorded_total) || 0,
+    last_error: st.last_error || null,
+    note,
+  };
+}
+
+module.exports = { DEFAULT_CHUNK_BLOCKS, topicForAddress, aggregateInbound, scanInbound, blockAtTimestamp, chainCoverage };

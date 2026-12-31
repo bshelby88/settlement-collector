@@ -8,7 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { USDC_ADDRESS, TRANSFER_TOPIC } = require("./usdc-amount");
-const { DEFAULT_CHUNK_BLOCKS, topicForAddress, aggregateInbound, scanInbound } = require("./chain-inbound");
+const { DEFAULT_CHUNK_BLOCKS, topicForAddress, aggregateInbound, scanInbound, chainCoverage } = require("./chain-inbound");
 const { createChainInboundScanner, CHAIN_INBOUND_SERVICE } = require("./chain-inbound-runner");
 
 const PAYEE = "0x9b8a27e03ceba490953cda8ab1291c0e13baf72f";
@@ -184,7 +184,25 @@ async function main() {
   assert.strictEqual(bad.state.last_scanned_block, null);
   assert.strictEqual(persisted2.length, 0);
 
-  console.log("chain-inbound sim: ALL PASS (topic padding, per-tx aggregation, chunked eth_getLogs, dedupe, cursor persistence, error path) [chunk default " + DEFAULT_CHUNK_BLOCKS + "]");
+  // chainCoverage (Q-20261216182925): /ledger.json must state the block from which the
+  // ledger is chain-complete and that totals are a floor before it.
+  {
+    const none = chainCoverage(null);
+    assert.strictEqual(none.complete_from_block, null);
+    assert.strictEqual(none.last_scanned_block, null);
+    assert.match(none.note, /FLOOR/);
+    const cov = chainCoverage({ start_block: 71382246, last_scanned_block: 77781201, updated_at: 123, recorded_total: 34, last_error: null });
+    assert.strictEqual(cov.complete_from_block, 71382246);
+    assert.strictEqual(cov.last_scanned_block, 77781201);
+    assert.strictEqual(cov.recorded_total, 34);
+    assert.match(cov.note, /chain-complete for Base blocks >= 71382246/);
+    assert.match(cov.note, /FLOOR for blocks before 71382246/);
+    const bad2 = chainCoverage({ start_block: "x", last_scanned_block: undefined });
+    assert.strictEqual(bad2.complete_from_block, null);
+    assert.strictEqual(bad2.note.indexOf("FLOOR") > -1, true);
+  }
+
+  console.log("chain-inbound sim: ALL PASS (topic padding, per-tx aggregation, chunked eth_getLogs, dedupe, cursor persistence, error path, chainCoverage floor label) [chunk default " + DEFAULT_CHUNK_BLOCKS + "]");
 }
 }
 

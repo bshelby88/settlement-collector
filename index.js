@@ -31,6 +31,7 @@ const { wireHitBeacon } = require("./hit-beacon");
 // Q-20261231090650: cap only challenge events; never evict settled/delivery/failed
 const { DEFAULT_MAX_CHALLENGES, countChallenges, trimEvents, parseEventLog } = require("./event-window");
 const { createChainInboundScanner } = require("./chain-inbound-runner");
+const { chainCoverage } = require("./chain-inbound");
 
 const PORT = process.env.PORT || 3000;
 const COLLECTOR_KEY = process.env.COLLECTOR_KEY || "";
@@ -185,7 +186,8 @@ app.get("/ledger.json", (_req, res) => {
     settled_tx_count_internal: internalCount,
     settled_tx_count_crawler: crawlerCount,
     settled_tx_count_unattributed: unattributed,
-    note: "Counts include only settlements with an on-chain tx hash (TRUTH law, 2026-11-11). Crawler/dust-scatter payers are internal-class (not external revenue).",
+    note: "Counts include only settlements with an on-chain tx hash (TRUTH law, 2026-11-11). Crawler/dust-scatter payers are internal-class (not external revenue). Totals are a FLOOR for blocks before chain_inbound.complete_from_block (older inbound transfers without service telemetry are not counted; chain_inbound.note explains coverage).",
+    chain_inbound: chainCoverage(chainInbound.state),
     distinct_payers: externalPayers.size,
     distinct_external_payers: externalPayers.size,
     distinct_crawler_payers: crawlerPayers.size,
