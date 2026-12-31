@@ -1569,13 +1569,23 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
 
   app.get("/storefront/deliveries", (_req, res) => res.json({ deliveries: store.state.delivered }));
 
-  app.get("/storefront/orders", (_req, res) => {
-    const orders = store.state.orders.slice().reverse().slice(-200).map(o => ({
+  app.get("/storefront/orders", (req, res) => {
+    // NEWEST first. Bug fixed 2026-12-31: `.slice(-200)` on the reversed array kept the
+    // OLDEST 200 orders and silently hid every order after the 200th (newest-first list,
+    // tail = oldest). Now the newest `limit` orders are returned (default 200, max 5000).
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 5000);
+    const orders = store.state.orders.slice().reverse().slice(0, limit).map(o => ({
       ...o,
       payee: o.payee || "canonical", // pre-watch orders are canonical by construction
       email: o.email || (store.lookupEmail(o) || null),
     }));
-    res.json({ total_orders: store.state.orders.length, matched: store.state.orders.filter(o => o.matched).length, orders });
+    res.json({
+      total_orders: store.state.orders.length,
+      returned: orders.length,
+      limit,
+      matched: store.state.orders.filter(o => o.matched).length,
+      orders,
+    });
   });
 
   app.get("/storefront/claims", (req, res) => {
