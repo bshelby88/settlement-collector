@@ -13,7 +13,8 @@
 //
 // Endpoints (wired in index.js):
 //   GET  /storefront/catalog            — product catalog + payTo + claims_help
-//   GET  /storefront/orders             — matched orders (incl. legacy-payee orders)
+//   GET  /storefront/orders?limit=N     — newest-first orders (default 200, max 5000; incl. legacy-payee orders;
+//                                          crawler payers reclassified at read time; counts_by_classification)
 //   GET  /storefront/claims             — on-chain payments awaiting email/claim
 //   GET  /storefront/legacy-watch       — stranding-watch status + counts
 //   POST /storefront/register           — {tx_or_intent, email} binds an email to a tx/payer
