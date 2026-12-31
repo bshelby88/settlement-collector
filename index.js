@@ -28,12 +28,16 @@ const { classifyPayer, fetchPayeeCount } = require("./payer-class");
 const { ingestTx, resolveUsdcTransfer } = require("./ingest-chain");
 // IDEA-P3 beacon v0: /hit + /hits.json UA classification (hit-beacon.js / ua-class.js)
 const { wireHitBeacon } = require("./hit-beacon");
+// Q-20261231090650: cap only challenge events; never evict settled/delivery/failed
+const { DEFAULT_MAX_CHALLENGES, countChallenges, trimEvents, parseEventLog } = require("./event-window");
 
 const PORT = process.env.PORT || 3000;
 const COLLECTOR_KEY = process.env.COLLECTOR_KEY || "";
 const REPORT_CRON_SECRET = process.env.REPORT_CRON_SECRET || "";
 const DATA_FILE = path.join("/data", "events.jsonl").replace(/\//g, require("path").sep);
-const MAX_EVENTS = 20000;
+// Windowing (Q-20261231090650): challenge events are capped at MAX_EVENTS (newest kept);
+// every other event keeps forever in memory so /ledger.json never loses a settlement.
+const MAX_EVENTS = Number(process.env.MAX_CHALLENGE_EVENTS) || DEFAULT_MAX_CHALLENGES;
 
 const app = express();
 app.use(express.json({ limit: "256kb" }));
@@ -241,14 +245,28 @@ app.get("/receipts.json", (_req, res) => {
 });
 
 let events = [];
-// restore from disk if volume is mounted
+let challengeEvents = 0;
+// Q-20261231090650: restore ALL non-challenge events (settled/delivery/failed/retry)
+// plus the newest MAX_EVENTS challenge events. The old restore sliced the last 20,000
+// lines, which dropped old settlements as challenge volume grew (155,430 lines on disk,
+// only 30 settled inside the last 20,000).
 try {
   if (fs.existsSync(DATA_FILE)) {
-    events = fs.readFileSync(DATA_FILE, "utf8").split("\n").filter(Boolean)
-      .slice(-MAX_EVENTS).map(l => { try { return JSON.parse(l); } catch { return null; } })
-      .filter(Boolean);
+    events = parseEventLog(fs.readFileSync(DATA_FILE, "utf8"), MAX_EVENTS);
+    challengeEvents = countChallenges(events);
+    console.log(`restored ${events.length} events (${challengeEvents} challenge, ${events.length - challengeEvents} other)`);
   }
 } catch (e) { console.error("restore failed:", e.message); }
+
+function recordEvent(ev) {
+  events.push(ev);
+  if (ev && ev.event === "challenge") challengeEvents++;
+  // trim lazily: only when the challenge window is exceeded (amortized O(1) per push)
+  if (challengeEvents > MAX_EVENTS + Math.min(500, MAX_EVENTS)) {
+    events = trimEvents(events, MAX_EVENTS);
+    challengeEvents = countChallenges(events);
+  }
+}
 
 let flushTimer = null;
 function persist(ev) {
@@ -281,8 +299,7 @@ app.post("/events", (req, res) => {
     product_digest: String(b.product_digest || "").slice(0, 128), // claims delivery-binding (Staci, 2026-11-24): sha256 of delivered payload bytes
     ts: Date.now(),
   };
-  events.push(ev);
-  if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
+  recordEvent(ev);
   persist(ev);
   // Q-20261216182925-2: a settled event whose telemetry carried no price (route
   // missing from the service's priceMap) must not stay at 0 forever. Re-derive
@@ -743,13 +760,13 @@ function recordCertifySettle(route, price_usd, req) {
       tx = p.transaction || p.transactionHash || (p.payload && p.payload.transaction) || null;
     }
     const ev = { service: "settlement-collector", event: "settled", route, price_usd, status: 200, error_class: "", latency_ms: 0, tx: tx || "", payer: payer || "", ts: Date.now() };
-    events.push(ev);
+    recordEvent(ev);
     persist(ev);
   } catch (e) {
     // telemetry must never break delivery — record an unattributed settle
     try {
       const ev = { service: "settlement-collector", event: "settled", route, price_usd, status: 200, error_class: "", latency_ms: 0, tx: "", payer: "", ts: Date.now() };
-      events.push(ev);
+      recordEvent(ev);
       persist(ev);
     } catch (_e2) { /* nothing more we can do */ }
   }
@@ -812,10 +829,9 @@ app.get("/certify/:service", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => console.log(`settlement-collector on ${PORT}, ${events.length} events restored`));
-
 // Connector program: terms page + signup capture (JUANTERRY, Nov 2026).
 // Signups append-only on the volume; page is public, capture is write-only.
+// (The express server is started once, after every route is registered, at the bottom.)
 const CONNECTOR_FILE = path.join("/data", "connector-signups.jsonl").replace(/\//g, path.sep);
 app.get("/connector", (_req, res) => res.sendFile(path.join(__dirname, "connector.html")));
 app.post("/connector-signup", (req, res) => {
@@ -839,4 +855,5 @@ app.post("/connector-signup", (req, res) => {
   res.json({ ok: true, next: "connector terms + tracked link sent within one business day" });
 });
 
-app.listen(PORT, () => console.log(`settlement-collector on ${PORT}, ${events.length} events restored`));
+app.listen(PORT, () => console.log(`settlement-collector on ${PORT}, ${events.length} events restored`))
+  .on("error", (e) => { console.error(`listen error on ${PORT}: ${e.message}`); process.exit(1); });
