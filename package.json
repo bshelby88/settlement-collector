@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node test-recovery.sim.js && node test_machine_register.sim.js && node test-chain-truth.sim.js && node test-usdc-crawler.sim.js && node test-subscriptions.sim.js && node test-pack-credit.sim.js && node test-credit-ownership.sim.js && node test-orders-endpoint.sim.js && node test-hit-ua-class.sim.js && node test-event-window.sim.js && node test-chain-inbound.sim.js && node test-claims-open-list.sim.js && node test-price-attribution.sim.js && node test-onboarding-undeliverable.sim.js"
+    "test": "node test-recovery.sim.js && node test_machine_register.sim.js && node test-chain-truth.sim.js && node test-usdc-crawler.sim.js && node test-subscriptions.sim.js && node test-pack-credit.sim.js && node test-credit-ownership.sim.js && node test-orders-endpoint.sim.js && node test-hit-ua-class.sim.js && node test-event-window.sim.js && node test-chain-inbound.sim.js && node test-claims-open-list.sim.js && node test-price-attribution.sim.js && node test-onboarding-undeliverable.sim.js && node test-storefront-email-abuse.sim.js"
   },
   "dependencies": {
     "@x402/core": "^2.31.0",

@@ -971,6 +971,12 @@ Need generated, case-specific letters with your citation pack? That's the
 
 async function sendHtmlEmail(apiKey, { to, subject, html, listUnsubscribe = true }) {
   if (!apiKey) throw new Error("RESEND_API_KEY not configured");
+  // Q-20270101005357: single choke point — never hand a reserved/undeliverable
+  // or disposable address to Resend (no POST, no 422 noise).
+  if (!isDeliverableEmail(to) || isDisposableEmail(to)) {
+    console.log(`[storefront] email skipped (undeliverable or disposable recipient): ${String(to).slice(0, 80)}`);
+    return { id: null, skipped: true, reason: "undeliverable_or_disposable_recipient" };
+  }
   const payload = {
     from: "RAEN Storefront <ops@royalruby.io>",
     reply_to: "jadedfocus@gmail.com",
@@ -1173,6 +1179,40 @@ function isDeliverableEmail(email) {
   return true;
 }
 
+// Q-20270101005357 (2027-01-01): disposable / throwaway domains are never
+// armed for onboarding and never emailed by the connector signup.
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "mailinator.com", "mailinator.net", "mailinator.org", "mailinator2.com", "guerrillamail.com", "guerrillamail.info",
+  "guerrillamail.net", "guerrillamail.org", "guerrillamailblock.com", "sharklasers.com", "grr.la", "pokemail.net",
+  "spam4.me", "tempmail.com", "temp-mail.org", "temp-mail.io", "tempail.com", "10minutemail.com", "10minutemail.net",
+  "throwawaymail.com", "throwaway.email", "trashmail.com", "yopmail.com", "yopmail.fr", "getnada.com", "getnada.cc",
+  "nada.email", "dispostable.com", "maildrop.cc", "mytemp.email", "mohmal.com", "fakeinbox.com", "emailondeck.com",
+  "mailnesia.com", "mintemail.com", "mailcatch.com", "tempinbox.com", "burnermail.io", "mailsac.com",
+  "inboxkitten.com", "tmail.ws", "mail.tm", "spamgourmet.com", "mail777.io", "emailfake.com", "temps-mail.com",
+]);
+function isDisposableEmail(email) {
+  const dom = String(email || "").trim().toLowerCase().split("@").pop() || "";
+  if (!dom) return false;
+  if (DISPOSABLE_EMAIL_DOMAINS.has(dom)) return true;
+  for (const d of DISPOSABLE_EMAIL_DOMAINS) if (dom.endsWith("." + d)) return true;
+  return false;
+}
+
+// Q-20270101005357: onboarding email (T0) is only sent when the registration is
+// backed by a paid order (matched/external/delivered) or is the free product.
+// An unverified address that never paid receives no storefront email.
+function isPaidBacked(store, ob) {
+  if (ob && ob.source === "free-tier") return true;
+  const k = String((ob && ob.tx) || "").trim().toLowerCase();
+  if (!k) return false;
+  const paid = (o) => Boolean(o) && (o.matched || o.classification === "external" || o.delivered);
+  if (paid(store.state.orders.find(o => String(o.tx || "").toLowerCase() === k))) return true;
+  if (/^0x[0-9a-f]{40}$/.test(k)) {
+    return store.state.orders.some(o => String(o.payer || "").toLowerCase() === k && paid(o));
+  }
+  return false;
+}
+
 // armOnboarding: record/refresh a buyer's sequence state. One sequence per
 // email; a later registration refreshes the SKU/tx facts but never re-sends
 // a step already sent. MACHINE-FIRST LAW: the key may also be an https
@@ -1184,7 +1224,8 @@ function armOnboarding(store, key, { product, tx, source, channel, callback_url,
   const isUrl = /^https:\/\/[^\s]+$/.test(k);
   if (!isEmail && !isUrl) return null;
   // Q-20270101005412: never arm the email sequence for an undeliverable address.
-  if (isEmail && !isDeliverableEmail(k)) return null;
+  // Q-20270101005357: nor for a disposable/throwaway domain.
+  if (isEmail && (!isDeliverableEmail(k) || isDisposableEmail(k))) return null;
   const now = Date.now();
   const DAY = 86400000;
   const cur = store.state.onboarding[k] || {
@@ -1383,6 +1424,8 @@ async function checkOnboarding(store, apiKey, log = console.log) {
       // Q-20270101005412: entries armed before the guard (or written directly
       // into state) for undeliverable addresses are skipped, never retried.
       if (!isWebhook && !isDeliverableEmail(key)) { out.skipped++; continue; }
+      // Q-20270101005357: no T0 email for an unpaid/unverified registration.
+      if (!isWebhook && !ob.t0_sent_at && !isPaidBacked(store, ob)) { out.skipped++; continue; }
       if (!ob.t0_sent_at && ob.t0_due_at <= now) {
         if (isWebhook) await sendOnboardingWebhook(store, key, ob, "T0", log);
         else await sendOnboardingT0(store, key, ob, apiKey, log);
@@ -1454,6 +1497,35 @@ document.getElementById('cf').addEventListener('submit', async (e) => {
 function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = () => false }) {
   const store = makeStore();
   const log = (...a) => console.log("[storefront]", ...a);
+
+  // Q-20270101005357 (2027-01-01): per-IP rate limit for unauthenticated
+  // routes that trigger a Resend email. 5 requests / 10 minutes / IP per
+  // route; over the cap -> HTTP 429 with Retry-After. The client IP is the
+  // right-most X-Forwarded-For entry (Fly's proxy appends the peer), else
+  // req.ip. Map is size-capped to avoid unbounded memory.
+  const EMAIL_SEND_MAX = 5;
+  const EMAIL_SEND_WINDOW_MS = 10 * 60 * 1000;
+  const registerSendHits = new Map();
+  const connectorSendHits = new Map();
+  function clientIp(req) {
+    const xff = req.headers && req.headers["x-forwarded-for"];
+    const list = String(Array.isArray(xff) ? xff[0] : (xff || "")).split(",").map(s => s.trim()).filter(Boolean);
+    return list.length ? list[list.length - 1] : String(req.ip || "unknown");
+  }
+  function rateLimit(req, bucket, max = EMAIL_SEND_MAX, windowMs = EMAIL_SEND_WINDOW_MS) {
+    const ip = clientIp(req);
+    const now = Date.now();
+    const arr = (bucket.get(ip) || []).filter(t => now - t < windowMs);
+    if (arr.length >= max) { bucket.set(ip, arr); return false; }
+    arr.push(now);
+    bucket.set(ip, arr);
+    if (bucket.size > 5000) for (const [k, v] of bucket) if (!v.length || now - v[v.length - 1] > windowMs) bucket.delete(k);
+    return true;
+  }
+  const rateLimited = (res, what) => {
+    res.set("Retry-After", String(Math.ceil(EMAIL_SEND_WINDOW_MS / 1000)));
+    return res.status(429).json({ error: `rate limited: too many ${what} requests from this address — retry in 10 minutes` });
+  };
 
   // RECOVERY-FUNNEL helpers (Staci, 2026-11-22)
   const isTxHash = (s) => /^0x[0-9a-fA-F]{64}$/.test(s);
@@ -1594,7 +1666,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       // no product was delivered) — credit_recorded marks it handled.
       if (claimable && order.classification === "external" && !order.delivered && !order.credit_recorded) {
         const email0 = store.lookupEmail(order);
-        if (email0) {
+        if (email0 && isDeliverableEmail(email0) && !isDisposableEmail(email0)) {
           try {
             await sendCreditConfirmation(order, email0, process.env.RESEND_API_KEY);
             order.credit_recorded = true;
@@ -1603,6 +1675,10 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
           } catch (e) {
             console.error("credit confirmation failed:", e.message, "tx", order.tx);
           }
+        } else if (email0) {
+          // Q-20270101005357: reserved/undeliverable/disposable recipient — no email.
+          order.credit_recorded = true;
+          log(`credit confirmation skipped (undeliverable or disposable recipient) for tx ${order.tx}`);
         }
       }
       store.save();
@@ -1637,6 +1713,14 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       order.claim_code = claimCode(order.tx);
       store.save();
       log(`no email for tx ${order.tx} — claim ${order.claim_code} published`);
+      return;
+    }
+    // Q-20270101005357: never email a reserved/undeliverable or disposable address;
+    // publish the claim code instead (same as an on-chain-only buyer).
+    if (!isDeliverableEmail(email) || isDisposableEmail(email)) {
+      order.claim_code = claimCode(order.tx);
+      store.save();
+      log(`no deliverable email for tx ${order.tx} — claim ${order.claim_code} published, no email sent`);
       return;
     }
     if (order.classification === "internal" && process.env.STOREFRONT_SKIP_INTERNAL_DELIVERY === "1") {
@@ -1916,10 +2000,14 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       });
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "valid email required (or pass callback_url for machine registration)" });
+    // Q-20270101005357: rate limit the email-triggering registration path.
+    if (!rateLimit(req, registerSendHits)) return rateLimited(res, "registration email");
     store.addRegistration(key, email, hint, ref);
     // PLAN 9: any registration — purchase, claim, or pre-payment capture —
-    // arms the 3-email onboarding sequence and fires T0 immediately
-    // (best-effort; the daily cron retries if the send fails).
+    // arms the 3-email onboarding sequence. Q-20270101005357: the T0 email is
+    // only sent once the registration is backed by a paid order (or the free
+    // product); checkOnboarding enforces that, so an unpaid intent arms the
+    // sequence without triggering any email.
     armOnboarding(store, email, { product: hint, tx: key, source: "register" });
     setImmediate(() => checkOnboarding(store, process.env.RESEND_API_KEY, log)
       .catch(e => log(`onboarding pass failed: ${e.message}`)));
@@ -2164,6 +2252,10 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
     const audience = String(b.audience || "").trim().slice(0, 300);
     if (!name) return res.status(400).json({ error: "name required" });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "valid email required" });
+    // Q-20270101005357: reject undeliverable/disposable addresses and rate limit
+    // the unauthenticated signup email.
+    if (!isDeliverableEmail(email) || isDisposableEmail(email)) return res.status(400).json({ error: "a real, deliverable email address is required (example/test/disposable domains are not accepted)" });
+    if (!rateLimit(req, connectorSendHits)) return rateLimited(res, "connector signup email");
     let rec = store.findConnectorByEmail(email);
     // Hardening (ARC-67): a stale/legacy record without a code must never reach the
     // buyer-facing email — regenerate instead of rendering "Code: undefined".
@@ -2290,4 +2382,4 @@ mark up 2-3x. First 10 letters free so you can see the quality."</p>
   return store;
 }
 
-module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, creditRedeemMessage, verifyPayerOwnership, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, isDeliverableEmail, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
+module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, creditRedeemMessage, verifyPayerOwnership, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, isDeliverableEmail, isDisposableEmail, isPaidBacked, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
