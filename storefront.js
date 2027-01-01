@@ -1665,19 +1665,35 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
         legacy_payee_watch: "transfers to the retired payee 0x7861db4efc14a1ed5dd8c96c528a3796560f1393 are tracked too — if your challenge named that wallet, your payment is still here; this lookup finds it.",
       });
     }
+    // Q-20261231182403 (2027-01-01): the public open-claims list must list ONLY claims
+    // a buyer can still act on. Redeemed/exhausted/expired credits and non-external
+    // orders (internal fleet test payers, crawler dust, unsolicited batch distributors)
+    // are NOT open claims. Crawler classification is applied at read time, mirroring
+    // GET /storefront/orders, so both views agree. Each row carries its classification
+    // and state instead of being labelled "open" by omission.
     const claims = store.state.orders
       .filter(o => (o.matched || o.claim_code) && !o.delivered && !o.credit_recorded && !store.lookupEmail(o))
-      .map(o => ({
-        tx: o.tx, product: o.product_name, amount_usd: o.amount_usd, payer: o.payer,
-        payee: o.payee || "canonical",
-        claim_code: o.claim_code, ambiguous: Boolean(o.ambiguous), candidates: o.candidates || [],
-        seen_at: o.seen_at,
-      }))
+      .map(o => {
+        ensurePackCredit(o);
+        const cs = creditSnapshot(o);
+        const classification = (o.classification === "external" && isCrawlerPayer(o.payer)) ? "crawler" : o.classification;
+        const state = cs.expired ? "credit_expired" : cs.redeemed ? "credit_redeemed" : "open";
+        return {
+          tx: o.tx, product: o.product_name, amount_usd: o.amount_usd, payer: o.payer,
+          payee: o.payee || "canonical",
+          classification,
+          claim_code: o.claim_code, ambiguous: Boolean(o.ambiguous), candidates: o.candidates || [],
+          state,
+          seen_at: o.seen_at,
+        };
+      })
+      .filter(o => o.classification === "external" && o.state === "open")
       .reverse();
     res.json({
       open_claims: claims.length, claims, resolve_url: "https://settlement-collector.fly.dev/storefront/register",
       lookup_hint: "have a tx hash or wallet address? GET /storefront/claims?tx=… or ?payer=… for your specific payment",
       legacy_payee_watch: "retired-payee transfers are watched too — status at /storefront/legacy-watch",
+      open_claims_note: "open_claims lists only claimable external orders with a credit still available (excludes internal test payments, crawler/unsolicited-distribution dust, redeemed or expired credits). Any payment can still be looked up by ?tx= or ?payer=.",
     });
   });
 
