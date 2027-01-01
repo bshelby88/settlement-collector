@@ -86,6 +86,19 @@ const CATALOG = {
     name: "x402 Discovery Fix Pack", price_usd: 0.049,
     blurb: "Audit a public origin for x402 discovery surfaces and generate every missing discovery file (MCP server card, A2A agent card, pricing.md, llms.txt, sample.json) plus an ordered fix checklist",
   },
+  // Q-20270101010959: live prices of the other two RM-023F models on
+  // raen-tool-worker — GET/POST /api/discovery-audit (402 amount 10000 atoms)
+  // and GET/POST /api/server-card (402 amount 5000 atoms). Sub-dollar SKUs
+  // are exact-priced (SUB_DOLLAR_TOLERANCE_ATOMIC = 0); neither price
+  // collides with any other catalog SKU.
+  "discovery-audit": {
+    name: "x402 Discovery-Surface Audit", price_usd: 0.01,
+    blurb: "Audit a public origin for x402 discovery surfaces (x402.json, llms.txt, pricing.md, sample, OpenAPI, MCP server card, A2A agent card) and grade what is present, missing or malformed",
+  },
+  "server-card": {
+    name: "MCP Server Card + A2A Agent Card Generator", price_usd: 0.005,
+    blurb: "Generate ready-to-serve /.well-known/mcp/server-card.json and /.well-known/agent-card.json for a public origin from its live paid routes",
+  },
   "contract-watch": {
     name: "Contract Watch (30-day)", price_usd: 19,
     blurb: "Weekly contract re-reviews for 30 days + emailed fresh reports — recurring",
