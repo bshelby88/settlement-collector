@@ -28,7 +28,17 @@ process.env.RESEND_API_KEY = "test-key";
 const LIVE_BAD = ["a@b.c", "attacker-37752@example.com", "probe@example.com", "test@example.com"];
 const now = Date.now();
 const twoDaysAgo = now - 2 * 86400000;
-const seed = { onboarding: {} };
+const seed = {
+  onboarding: {},
+  // Q-20270101005357: T0 email now requires a paid-backed registration, so the
+  // "good" registration below is seeded with an already-delivered paid order.
+  orders: [{
+    tx: "intent-good-001", payer: "0x" + "a".repeat(40), amount_usd: 19,
+    product: "contract-review", product_name: "Contract Review",
+    matched: true, delivered: true, classification: "external", seen_at: twoDaysAgo,
+  }],
+  delivered: { "intent-good-001": { email: "buyer@acme.io", sent_at: twoDaysAgo, email_id: "seed" } },
+};
 for (const e of LIVE_BAD) {
   seed.onboarding[e] = {
     registered_at: twoDaysAgo, t0_sent_at: null, t1_sent_at: null, t7_sent_at: null,
