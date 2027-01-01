@@ -9,8 +9,12 @@
 //   3. whole-dollar SKUs keep the ±$0.01 tolerance (boundary checked)
 //   4. simulated scan stores the $0.049 order as discovery-fix-pack with no
 //      calls_total/calls_remaining (no 10-call pack credit)
-//   5. GET /storefront/catalog exposes the SKU; GET /storefront/claims?tx=
+//  5. GET /storefront/catalog exposes the SKU; GET /storefront/claims?tx=
 //      reports product=discovery-fix-pack, product_name, calls_total null
+// Q-20270101010959 (2027-01-01): the other two RM-023F models are now in the
+// catalog at their live prices — discovery-audit $0.01 (10000 atoms) and
+// server-card $0.005 (5000 atoms) — so 10000/5000-atom payments attribute to
+// them instead of falling through as unmatched.
 // Run: node test-price-attribution.sim.js
 "use strict";
 
@@ -48,6 +52,10 @@ const TX_050 = "0x" + "5".repeat(64);
 const TX_0495 = "0x" + "6".repeat(64);
 const TX_49 = "0x" + "7".repeat(64);
 const TX_149 = "0x" + "8".repeat(64);
+const TX_010 = "0x" + "9".repeat(64);
+const TX_005 = "0x" + "a".repeat(64);
+addTransfer(TX_010, H0 - 8, 10000);      // $0.010 discovery-audit (Q-20270101010959)
+addTransfer(TX_005, H0 - 7, 5000);       // $0.005 server-card (Q-20270101010959)
 addTransfer(TX_049, H0 - 6, 49000);      // $0.049 discovery-fix-pack
 addTransfer(TX_050, H0 - 5, 50000);     // $0.050 contract-eye-pack-10
 addTransfer(TX_0495, H0 - 4, 49500);    // $0.0495 — near both, exact for neither
@@ -85,7 +93,11 @@ const getJson = async (p) => (await fetch(base + p)).json();
   assert.strictEqual(CATALOG["discovery-fix-pack"].credit_calls, undefined, "discovery-fix-pack grants no pack calls");
   assert.strictEqual(CATALOG["contract-eye-pack-10"].price_usd, 0.05, "contract-eye-pack-10 price unchanged");
   assert.strictEqual(CATALOG["contract-eye-pack-10"].credit_calls, 10, "contract-eye-pack-10 still grants 10 calls");
-  console.log("PASS catalog has discovery-fix-pack at $0.049 (no credit_calls); contract-eye-pack-10 unchanged");
+  assert.strictEqual(CATALOG["discovery-audit"].price_usd, 0.01, "discovery-audit price is $0.01 (Q-20270101010959)");
+  assert.strictEqual(CATALOG["discovery-audit"].credit_calls, undefined, "discovery-audit grants no pack calls");
+  assert.strictEqual(CATALOG["server-card"].price_usd, 0.005, "server-card price is $0.005 (Q-20270101010959)");
+  assert.strictEqual(CATALOG["server-card"].credit_calls, undefined, "server-card grants no pack calls");
+  console.log("PASS catalog has discovery-fix-pack at $0.049, discovery-audit at $0.01, server-card at $0.005 (no credit_calls); contract-eye-pack-10 unchanged");
 
   // 2. Sub-dollar matching is exact
   assert.deepStrictEqual(matchProduct(49000).map(x => x.id), ["discovery-fix-pack"], "49000 atoms -> discovery-fix-pack only");
@@ -93,8 +105,14 @@ const getJson = async (p) => (await fetch(base + p)).json();
   assert.deepStrictEqual(matchProduct(48999).map(x => x.id), [], "48999 atoms -> no sub-dollar match");
   assert.deepStrictEqual(matchProduct(50001).map(x => x.id), [], "50001 atoms -> no sub-dollar match");
   assert.deepStrictEqual(matchProduct(49500).map(x => x.id), [], "49500 atoms -> no sub-dollar match (never ambiguous)");
+  assert.deepStrictEqual(matchProduct(10000).map(x => x.id), ["discovery-audit"], "10000 atoms -> discovery-audit only");
+  assert.deepStrictEqual(matchProduct(5000).map(x => x.id), ["server-card"], "5000 atoms -> server-card only");
+  assert.deepStrictEqual(matchProduct(9999).map(x => x.id), [], "9999 atoms -> no match");
+  assert.deepStrictEqual(matchProduct(10001).map(x => x.id), [], "10001 atoms -> no match");
+  assert.deepStrictEqual(matchProduct(4999).map(x => x.id), [], "4999 atoms -> no match");
+  assert.deepStrictEqual(matchProduct(5001).map(x => x.id), [], "5001 atoms -> no match");
   assert.deepStrictEqual(matchProduct(0).map(x => x.id), [], "zero atoms -> no match");
-  console.log("PASS matchProduct: 49000 -> discovery-fix-pack only, 50000 -> contract-eye-pack-10 only, 48999/49500/50001 -> []");
+  console.log("PASS matchProduct: 10000 -> discovery-audit only, 5000 -> server-card only, 49000 -> discovery-fix-pack only, 50000 -> contract-eye-pack-10 only, off-by-one -> []");
 
   // 3. Whole-dollar tolerance preserved
   assert.deepStrictEqual(matchProduct(49000000).map(x => x.id), ["dispute-package"], "$49 exact -> dispute-package");
@@ -120,6 +138,27 @@ const getJson = async (p) => (await fetch(base + p)).json();
   assert.strictEqual(o49.claim_code, claimCode(TX_049), "claim code derived from tx");
   console.log("PASS scan: 49000 atoms -> discovery-fix-pack, no 10-call pack credit");
 
+  const o010 = store.state.orders.find(o => o.tx === TX_010);
+  assert(o010, "10000-atom order stored");
+  assert.strictEqual(o010.matched, true, "10000-atom order matched");
+  assert.strictEqual(o010.ambiguous, false, "10000-atom order not ambiguous");
+  assert.deepStrictEqual(o010.candidates, ["discovery-audit"], "10000-atom candidates = discovery-audit only");
+  assert.strictEqual(o010.product, "discovery-audit", "10000-atom product = discovery-audit");
+  assert.strictEqual(o010.product_name, "x402 Discovery-Surface Audit", "10000-atom product_name");
+  assert.strictEqual(o010.calls_total, undefined, "10000-atom order mints no pack calls");
+  assert.strictEqual(o010.claim_code, claimCode(TX_010), "10000-atom claim code derived from tx");
+  console.log("PASS scan: 10000 atoms -> discovery-audit, no pack credit");
+
+  const o005 = store.state.orders.find(o => o.tx === TX_005);
+  assert(o005, "5000-atom order stored");
+  assert.strictEqual(o005.matched, true, "5000-atom order matched");
+  assert.strictEqual(o005.ambiguous, false, "5000-atom order not ambiguous");
+  assert.deepStrictEqual(o005.candidates, ["server-card"], "5000-atom candidates = server-card only");
+  assert.strictEqual(o005.product, "server-card", "5000-atom product = server-card");
+  assert.strictEqual(o005.product_name, "MCP Server Card + A2A Agent Card Generator", "5000-atom product_name");
+  assert.strictEqual(o005.calls_total, undefined, "5000-atom order mints no pack calls");
+  console.log("PASS scan: 5000 atoms -> server-card, no pack credit");
+
   const o50 = store.state.orders.find(o => o.tx === TX_050);
   assert.strictEqual(o50.product, "contract-eye-pack-10", "50000-atom order still maps to contract-eye-pack-10");
   assert.strictEqual(o50.calls_total, 10, "50000-atom order still grants 10 calls");
@@ -142,6 +181,10 @@ const getJson = async (p) => (await fetch(base + p)).json();
   const cat = await getJson("/storefront/catalog");
   assert.strictEqual(cat.products["discovery-fix-pack"].price_usd, 0.049, "catalog exposes discovery-fix-pack at 0.049");
   assert.strictEqual(cat.products["discovery-fix-pack"].name, "x402 Discovery Fix Pack");
+  assert.strictEqual(cat.products["discovery-audit"].price_usd, 0.01, "catalog exposes discovery-audit at 0.01");
+  assert.strictEqual(cat.products["discovery-audit"].name, "x402 Discovery-Surface Audit");
+  assert.strictEqual(cat.products["server-card"].price_usd, 0.005, "catalog exposes server-card at 0.005");
+  assert.strictEqual(cat.products["server-card"].name, "MCP Server Card + A2A Agent Card Generator");
   assert.strictEqual(cat.products["contract-eye-pack-10"].price_usd, 0.05, "catalog still exposes contract-eye-pack-10 at 0.05");
 
   const cl = await getJson("/storefront/claims?tx=" + TX_049);
