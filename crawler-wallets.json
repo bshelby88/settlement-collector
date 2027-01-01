@@ -1,5 +1,5 @@
 {
-  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register); 2026-12-30 steward run added the sixth dust-scatter payer and two wallets it funded. 2026-12-31 steward run added the eighth dust-scatter payer. 2027-01-01 steward run added the two USDC batch distributors (0x4b5c7108..., 0xbf2f1213...) and the second dust-scatter crawler (0x171d8021...), which were mislabelled external.",
+  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register); 2026-12-30 steward run added the sixth dust-scatter payer and two wallets it funded. 2026-12-31 steward run added the eighth dust-scatter payer. 2027-01-01 steward run added the two USDC batch distributors (0x4b5c7108..., 0xbf2f1213...) and the second dust-scatter crawler (0x171d8021...), which were mislabelled external. 2027-01-01 steward run (2) added the third dust-scatter crawler (0xc02422bc...), which had 2 settles mislabelled external.",
   "crawler_wallets": [
     "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494",
     "0x35112b3096f50114acd79ab2c0abf059209e3f88",
@@ -10,7 +10,8 @@
     "0x20bba3132e2c2c756cf8d19da1d38376688fba1e",
     "0x4b5c71082d027d16d2a146465d66f9eec11634f6",
     "0xbf2f1213f47e76f1c1d9b7a536f2cb8b347d59b4",
-    "0x171d8021b98c53dcbb3c9c30cbbbeb1b01850fca"
+    "0x171d8021b98c53dcbb3c9c30cbbbeb1b01850fca",
+    "0xc02422bc2c7b79d26ef2f40b74a2268047a6b195"
   ],
   "_evidence": {
     "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494": {
@@ -75,6 +76,13 @@
       "distinct_recipients": 22,
       "note": "second dust-scatter crawler (confirmed 2026-11-28); re-verified 2027-01-01: eth_getLogs outbound USDC Transfer over blocks 62834194..62954194 = 66 transfers to 22 distinct recipients at 0.001-0.55 USDC, 0 chunk failures; it paid canonical 0.1 USDC via raen-facilitator in tx 0x5755f751330505d560815e18bd1d405f90f5dfab1c798fb4ae292220f0d0612c (block 62894194). Not demand; not external revenue or an open claim.",
       "verified_at": "2027-01-01T02:20Z"
+    },
+    "0xc02422bc2c7b79d26ef2f40b74a2268047a6b195": {
+      "class": "breadth",
+      "outbound_txs": 237,
+      "distinct_recipients": 119,
+      "note": "third dust-scatter crawler; nonce 0 (EIP-3009 authorizations relayed by 0xa32ccda98ba7529705a059bd2d213da8de10d101 and 0x4c934c63c786157fefd990945b25ea60a0fb0205); verified 2027-01-01: eth_getLogs outbound USDC Transfer over blocks 77049000..78131871 = 237 transfers to 119 distinct recipients at 0.001-2.5 USDC (8.54 USDC to 0xef368045299933d651964092aaff4e4ac732af69; the other 118 recipients share 2.62537 USDC), 0 chunk failures; ledger had 2 'external' settles shipgate402 /v1/ping $0.001 in tx 0xf3ceb161d38adf239d66ca7d3fd989f6919478c8865d60a0bc6f5e719c9364ff (2027-01-01T14:01:44Z) and 0xb72850cf1e158e20995210dcc69baff96d94f9167c69d1ce5d25936857e5e76e (2027-01-01T14:46:54Z). Not demand; not external revenue or an open claim.",
+      "verified_at": "2027-01-01T15:25Z"
     }
   }
 }
