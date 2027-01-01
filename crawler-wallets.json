@@ -1,5 +1,5 @@
 {
-  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register); 2026-12-30 steward run added the sixth dust-scatter payer and two wallets it funded. 2026-12-31 steward run added the eighth dust-scatter payer.",
+  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register); 2026-12-30 steward run added the sixth dust-scatter payer and two wallets it funded. 2026-12-31 steward run added the eighth dust-scatter payer. 2027-01-01 steward run added the two USDC batch distributors (0x4b5c7108..., 0xbf2f1213...) and the second dust-scatter crawler (0x171d8021...), which were mislabelled external.",
   "crawler_wallets": [
     "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494",
     "0x35112b3096f50114acd79ab2c0abf059209e3f88",
@@ -7,7 +7,10 @@
     "0xeda6e1203f26d0e68a0d57c10317ae03a093d776",
     "0xe9a66cff574dec4115d1b9007311f19f22e21f19",
     "0x8190ee92eb5ec5b7ad2cb3cd4634b32977650f73",
-    "0x20bba3132e2c2c756cf8d19da1d38376688fba1e"
+    "0x20bba3132e2c2c756cf8d19da1d38376688fba1e",
+    "0x4b5c71082d027d16d2a146465d66f9eec11634f6",
+    "0xbf2f1213f47e76f1c1d9b7a536f2cb8b347d59b4",
+    "0x171d8021b98c53dcbb3c9c30cbbbeb1b01850fca"
   ],
   "_evidence": {
     "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494": {
@@ -51,6 +54,27 @@
       "outbound_txs": 372,
       "distinct_recipients": 109,
       "note": "eighth dust-scatter payer; nonce 0; +-30k-block outbound USDC Transfer scan around its payment block 77688524 = 372 transfers to 109 distinct recipients at $0.001-$0.10; ledger had 1 'external' settle contract-eye /contract/analyze $0.005 tx 0x7a309771fb7bf621aa142130985e7aba51fc684b32258b9fde6e427a39d1d9a4 (2026-12-31T14:41:20Z); not demand"
+    },
+    "0x4b5c71082d027d16d2a146465d66f9eec11634f6": {
+      "class": "unsolicited-batch-distribution",
+      "outbound_txs": 8839,
+      "distinct_recipients": 39617,
+      "note": "USDC batch distributor (tx selector 0xca350aa6; txs 0x3abcd2f985dca2200cb2bbeb505ea15d9b2c8f82519af8e41cc644e1a4183ad6 fan-out 4 recipients, 0x98d7123d554a1500268d5e83349f8480b12e598f43e07f0cbdde67d4172f6b74 fan-out 8 recipients incl canonical 0.011256). Verified 2027-01-01: eth_getLogs outbound USDC Transfer over blocks 62721216..62841216 = 44727 logs in 8839 txs to 39617 distinct recipients, 0 chunk failures. Not a buyer; not external revenue or an open claim.",
+      "verified_at": "2027-01-01T02:20Z"
+    },
+    "0xbf2f1213f47e76f1c1d9b7a536f2cb8b347d59b4": {
+      "class": "unsolicited-batch-distribution",
+      "outbound_txs": 8809,
+      "distinct_recipients": 39585,
+      "note": "Second USDC batch distributor (tx selector 0xca350aa6; tx 0xd2b2bb8987417f0bb3f17c096803752c5b4e4efca3a36ee4a72b5ff9757d1d39 fan-out 6 recipients incl canonical 0.012383). Verified 2027-01-01: eth_getLogs outbound USDC Transfer over blocks 65744147..65864147 = 44771 logs in 8809 txs to 39585 distinct recipients, 0 chunk failures. Not a buyer; not external revenue or an open claim.",
+      "verified_at": "2027-01-01T02:20Z"
+    },
+    "0x171d8021b98c53dcbb3c9c30cbbbeb1b01850fca": {
+      "class": "breadth",
+      "outbound_txs": 66,
+      "distinct_recipients": 22,
+      "note": "second dust-scatter crawler (confirmed 2026-11-28); re-verified 2027-01-01: eth_getLogs outbound USDC Transfer over blocks 62834194..62954194 = 66 transfers to 22 distinct recipients at 0.001-0.55 USDC, 0 chunk failures; it paid canonical 0.1 USDC via raen-facilitator in tx 0x5755f751330505d560815e18bd1d405f90f5dfab1c798fb4ae292220f0d0612c (block 62894194). Not demand; not external revenue or an open claim.",
+      "verified_at": "2027-01-01T02:20Z"
     }
   }
 }
