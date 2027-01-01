@@ -1,5 +1,5 @@
 {
-  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register); 2026-12-30 steward run added the sixth dust-scatter payer and two wallets it funded. 2026-12-31 steward run added the eighth dust-scatter payer. 2027-01-01 steward run added the two USDC batch distributors (0x4b5c7108..., 0xbf2f1213...) and the second dust-scatter crawler (0x171d8021...), which were mislabelled external. 2027-01-01 steward run (2) added the third dust-scatter crawler (0xc02422bc...), which had 2 settles mislabelled external.",
+  "_comment": "Known dust-scatter / breadth-class crawler payers. Settlements from these addresses are classified 'crawler' (see payer-class.js) and must NEVER count as external revenue or distinct external payers in /ledger.json, /receipts.json or /stats. Keep lowercase; env CRAWLER_WALLETS is merged on top. Evidence: Q-20261216182922 (2026-12-16 settlement register); 2026-12-30 steward run added the sixth dust-scatter payer and two wallets it funded. 2026-12-31 steward run added the eighth dust-scatter payer. 2027-01-01 steward run added the two USDC batch distributors (0x4b5c7108..., 0xbf2f1213...) and the second dust-scatter crawler (0x171d8021...), which were mislabelled external. 2027-01-01 steward run (2) added the third dust-scatter crawler (0xc02422bc...), which had 2 settles mislabelled external. 2027-01-01 steward run (pass 13, bean) added the remaining 9 payers of the 'external' ledger bucket (7 breadth-class dust-scatter payers, 1 crawler-funded cluster wallet, 1 nonce-0 wallet funded by a 69-recipient identical-amount batch distributor); the collector's external bucket was the whole remainder (13 rows / 0.036 USDC) and was never demand.",
   "crawler_wallets": [
     "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494",
     "0x35112b3096f50114acd79ab2c0abf059209e3f88",
@@ -11,7 +11,16 @@
     "0x4b5c71082d027d16d2a146465d66f9eec11634f6",
     "0xbf2f1213f47e76f1c1d9b7a536f2cb8b347d59b4",
     "0x171d8021b98c53dcbb3c9c30cbbbeb1b01850fca",
-    "0xc02422bc2c7b79d26ef2f40b74a2268047a6b195"
+    "0xc02422bc2c7b79d26ef2f40b74a2268047a6b195",
+    "0xc9c7b38c0942914fc8ea12063bc92dcd3b581670",
+    "0xa1d1c0cf717402ff3651aa4873ccf96410b01978",
+    "0x35fe83e85f949b7235595a76782296c6c9c3c030",
+    "0x19a0cac832c96caf290a254113961ae40a62d63d",
+    "0x73cc9400bd9f086d7427d3421d79195a68bb1ea4",
+    "0x8ec901f7e2710163387d70950f680f1ea2269d15",
+    "0xc533bf5268a2f64adde58dce380651f70aa92d7a",
+    "0x1c72cdc09e93ef8d4f0e0efa7e225f5d89cf4354",
+    "0x60a5173dc4c5601a8f639b78fbcddcaa02f85cfb"
   ],
   "_evidence": {
     "0x4c29ec4f680ca88d0019edbfe3a8ff5c80499494": {
@@ -83,6 +92,60 @@
       "distinct_recipients": 119,
       "note": "third dust-scatter crawler; nonce 0 (EIP-3009 authorizations relayed by 0xa32ccda98ba7529705a059bd2d213da8de10d101 and 0x4c934c63c786157fefd990945b25ea60a0fb0205); verified 2027-01-01: eth_getLogs outbound USDC Transfer over blocks 77049000..78131871 = 237 transfers to 119 distinct recipients at 0.001-2.5 USDC (8.54 USDC to 0xef368045299933d651964092aaff4e4ac732af69; the other 118 recipients share 2.62537 USDC), 0 chunk failures; ledger had 2 'external' settles shipgate402 /v1/ping $0.001 in tx 0xf3ceb161d38adf239d66ca7d3fd989f6919478c8865d60a0bc6f5e719c9364ff (2027-01-01T14:01:44Z) and 0xb72850cf1e158e20995210dcc69baff96d94f9167c69d1ce5d25936857e5e76e (2027-01-01T14:46:54Z). Not demand; not external revenue or an open claim.",
       "verified_at": "2027-01-01T15:25Z"
+    },
+    "0xc9c7b38c0942914fc8ea12063bc92dcd3b581670": {
+      "class": "breadth",
+      "outbound_txs": 100,
+      "distinct_recipients": 16,
+      "note": "breadth-class dust-scatter crawler (TIFF-BUYER-05, recorded 2026-11-27: 156 payees/6.4d, p50 $0.003, max $0.10; 2026-12-08 fifth wave). Re-verified 2027-01-01: eth_getLogs outbound USDC Transfer over a +-30k-block window around payment block 62794001 = 100 transfers to 16 distinct recipients. Ledger had 2 'external' rows (shipgate402 batch $0.002 + chain-inbound $0.001). Not demand; not external revenue."
+    },
+    "0xa1d1c0cf717402ff3651aa4873ccf96410b01978": {
+      "class": "breadth",
+      "outbound_txs": 11,
+      "distinct_recipients": 11,
+      "note": "fourth dust-scatter payer (recorded 2026-12-06: nonce 0, 32 outbound USDC transfers to 32 distinct recipients at $0.001-$0.073 around block 66666167; EIP-3009 relayer 0x42dd5390...). Re-verified 2027-01-01: +-30k-block outbound scan around payment block 66666167 = 11 transfers to 11 distinct recipients. Ledger had 2 'external' rows (royal-ruby /api/ping $0.001 + chain-inbound $0.01). Not demand."
+    },
+    "0x35fe83e85f949b7235595a76782296c6c9c3c030": {
+      "class": "breadth",
+      "outbound_txs": 40,
+      "distinct_recipients": 30,
+      "note": "2026-12-08 fifth-wave dust-scatter payer; 3 x $0.002 shipgate402 batch settles. Re-verified 2027-01-01: +-30k-block outbound scan around payment block 67738770 = 40 transfers to 30 distinct recipients. Not demand; not external revenue."
+    },
+    "0x19a0cac832c96caf290a254113961ae40a62d63d": {
+      "class": "breadth",
+      "outbound_txs": 17,
+      "distinct_recipients": 11,
+      "note": "2026-12-08 fifth-wave dust-scatter payer; royal-ruby /api/ping $0.001. Re-verified 2027-01-01: +-30k-block outbound scan around payment block 67982289 = 17 transfers to 11 distinct recipients (outbound total 10.726975 USDC per 2026-12-31 chain reconciliation). Also funded 0x1c72cdc09e93ef8d4f0e0efa7e225f5d89cf4354 with 0.2 + 0.16 USDC. Not demand."
+    },
+    "0x73cc9400bd9f086d7427d3421d79195a68bb1ea4": {
+      "class": "breadth",
+      "outbound_txs": 25,
+      "distinct_recipients": 24,
+      "note": "2026-12-08 fifth-wave dust-scatter payer; shipgate402 batch $0.002. Re-verified 2027-01-01: +-30k-block outbound scan around payment block 67609406 = 25 transfers to 24 distinct recipients. Not demand."
+    },
+    "0x8ec901f7e2710163387d70950f680f1ea2269d15": {
+      "class": "breadth",
+      "outbound_txs": 20,
+      "distinct_recipients": 18,
+      "note": "2026-12-08 fifth-wave dust-scatter payer; shipgate402 batch $0.002. Re-verified 2027-01-01: +-30k-block outbound scan around payment block 67422796 = 20 transfers to 18 distinct recipients. Not demand."
+    },
+    "0xc533bf5268a2f64adde58dce380651f70aa92d7a": {
+      "class": "breadth",
+      "outbound_txs": 8,
+      "distinct_recipients": 8,
+      "note": "third dust-scatter payer (recorded 2026-12-04: nonce 0, 8 outbound USDC transfers to 8 distinct recipients at $0.005-$0.01 around block 66139642). Re-verified 2027-01-01: +-30k-block outbound scan around payment block 66139642 = 8 transfers to 8 distinct recipients. Royal-ruby /api/law-lookup $0.005 is not demand."
+    },
+    "0x1c72cdc09e93ef8d4f0e0efa7e225f5d89cf4354": {
+      "class": "funded-by-crawler",
+      "outbound_txs": 9,
+      "distinct_recipients": 4,
+      "note": "dust-scatter cluster wallet; nonce 5; funded with 0.2 + 0.16 USDC by known crawler 0x19a0cac832c96caf290a254113961ae40a62d63d and disbursed 9 outbound transfers to 4 distinct recipients (0xf00daf15713e82fbb7bdc4b818444d93d655de96 x2 0.155556, 0x5976376b0c2125655e01d0a7758c744c43fb6d93 x5 0.002/0.010002, 0x3c1a1e01e790cd326495631b3b38bd7068f08d6f 0.005, canonical 0.005) in a +-200k-block window around payment block 67983777. Royal-ruby /api/law-lookup $0.005 is not demand."
+    },
+    "0x60a5173dc4c5601a8f639b78fbcddcaa02f85cfb": {
+      "class": "batch-distribution-recipient",
+      "outbound_txs": 1,
+      "distinct_recipients": 1,
+      "note": "nonce 0 (never sent a tx; paid via EIP-3009 relayer 0x68efafe8...); funded 0.136325 USDC at block 51607485 by 0x6ab0bc1d16a9d59504cfa858def210f9ddadd53d, which sent the identical 0.136325 USDC to 69 distinct recipients in a +-70k-block window (mass batch distribution). Only USDC outbound in a +-200k-block window around payment block 64900045 was royal-ruby /api/ping $0.001 to canonical. Not a buyer; not demand."
     }
   }
 }
