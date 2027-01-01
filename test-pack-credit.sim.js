@@ -8,6 +8,8 @@
 //   5. an expired pack is rejected with 409 and its counter is unchanged
 //   6. a one-time contract-review credit still rejects replay after one redeem
 //   7. unknown/forged codes never pass
+//   8. Q-20261231182411: redeem requires an EIP-191 payer signature; missing /
+//      wrong-signer / wrong-message signatures are rejected 403 and consume nothing
 // Run: node test-pack-credit.sim.js
 "use strict";
 
@@ -23,11 +25,14 @@ process.env.RESEND_API_KEY = "test-key";
 
 const assert = require("assert");
 const express = require("express");
-const { wireStorefront, CATALOG, claimCode } = require("./storefront.js");
+const { privateKeyToAccount } = require("viem/accounts");
+const { wireStorefront, CATALOG, claimCode, creditRedeemMessage } = require("./storefront.js");
 
 const CANONICAL = "9b8a27e03ceba490953cda8ab1291c0e13baf72f";
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-const PAYER = "0x" + "p".repeat(40).replace(/p/g, "b");
+const signer = privateKeyToAccount("0x" + "11".repeat(32));
+const otherSigner = privateKeyToAccount("0x" + "22".repeat(32));
+const PAYER = signer.address.toLowerCase(); // paying address in the simulated Transfer logs
 const H0 = 3_000_000;
 
 let head = H0;
@@ -80,9 +85,13 @@ const srv = app.listen(0);
 const base = "http://127.0.0.1:" + srv.address().port;
 const json = (r) => r.json();
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const postRedeem = (code, agent_id = "test-agent") => fetch(base + `/storefront/credits/${encodeURIComponent(code)}/redeem`, {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent_id }),
-});
+const postRedeem = async (code, tx, agent_id = "test-agent", signerOpt = signer) => {
+  const signature = signerOpt ? await signerOpt.signMessage({ message: creditRedeemMessage({ tx }) }) : undefined;
+  return fetch(base + `/storefront/credits/${encodeURIComponent(code)}/redeem`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent_id, ...(signature ? { signature } : {}) }),
+  });
+};
 const getCredit = (code) => fetch(base + `/storefront/credits/${encodeURIComponent(code)}`);
 
 (async () => {
@@ -111,11 +120,31 @@ const getCredit = (code) => fetch(base + `/storefront/credits/${encodeURICompone
   assert.strictEqual(j.calls_remaining, 10);
   assert.strictEqual(j.expired, false);
   assert.strictEqual(j.redeemed, false);
+  assert.strictEqual(j.ownership_proof && j.ownership_proof.required, true, "GET advertises required ownership proof");
+  assert.strictEqual(j.ownership_proof.message, creditRedeemMessage({ tx: TX_PACK }), "GET returns the exact message to sign");
   console.log("PASS GET /storefront/credits verifies pack without consuming (calls_remaining=10)");
+
+  // 2b. Q-20261231182411: ownership proof is required before any call is consumed
+  r = await postRedeem(code, TX_PACK, "no-signature", null);
+  j = await r.json();
+  assert.strictEqual(r.status, 403, "missing signature rejected with 403");
+  assert.strictEqual(j.ownership_required, true);
+  assert.strictEqual(j.reason, "missing_signature");
+  assert.strictEqual(packOrder.calls_remaining, 10, "missing signature consumes nothing");
+  r = await postRedeem(code, TX_PACK, "wrong-signer", otherSigner);
+  j = await r.json();
+  assert.strictEqual(r.status, 403, "signature from a different address rejected with 403");
+  assert.strictEqual(j.reason, "signer_mismatch");
+  assert.strictEqual(packOrder.calls_remaining, 10, "wrong signer consumes nothing");
+  r = await postRedeem(code, TX_ONETIME, "wrong-message", signer);
+  j = await r.json();
+  assert.strictEqual(r.status, 403, "signature over a different tx's message rejected with 403");
+  assert.strictEqual(packOrder.calls_remaining, 10, "wrong-message signature consumes nothing");
+  console.log("PASS redeem requires an EIP-191 signature from the paying address (403, zero consumption)");
 
   // 3. each redeem decrements by exactly 1
   for (let i = 1; i <= 10; i++) {
-    r = await postRedeem(code);
+    r = await postRedeem(code, TX_PACK);
     j = await r.json();
     assert.strictEqual(r.status, 200, `redeem ${i} status 200`);
     assert.strictEqual(j.ok, true, `redeem ${i} ok`);
@@ -123,17 +152,19 @@ const getCredit = (code) => fetch(base + `/storefront/credits/${encodeURICompone
   }
   assert.strictEqual(packOrder.calls_remaining, 0, "in-memory counter reaches 0");
   assert.strictEqual(packOrder.credit_redemptions.length, 10, "all 10 redemptions audited");
+  assert(packOrder.credit_redemptions.every(x => x.ownership === "eip191-personal_sign" && x.signer === PAYER),
+    "every redemption records the verified payer signature");
   console.log("PASS 10 sequential redeems decremented 10 -> 9 -> ... -> 0");
 
   // 4. 11th call and replay are rejected
-  r = await postRedeem(code);
+  r = await postRedeem(code, TX_PACK);
   j = await r.json();
   assert.strictEqual(r.status, 409, "11th call rejected with 409");
   assert.strictEqual(j.ok, false);
   assert.strictEqual(j.error, "credit exhausted");
   assert.strictEqual(packOrder.calls_remaining, 0, "11th call did not decrement below 0");
 
-  r = await postRedeem(code);
+  r = await postRedeem(code, TX_PACK);
   j = await r.json();
   assert.strictEqual(r.status, 409, "replayed call stays rejected");
   assert.strictEqual(j.error, "credit exhausted");
@@ -147,7 +178,7 @@ const getCredit = (code) => fetch(base + `/storefront/credits/${encodeURICompone
   r = await getCredit(expiredCode);
   j = await r.json();
   assert.strictEqual(j.expired, true, "GET reports expired pack");
-  r = await postRedeem(expiredCode);
+  r = await postRedeem(expiredCode, TX_EXPIRED);
   j = await r.json();
   assert.strictEqual(r.status, 409, "expired pack rejected with 409");
   assert.strictEqual(j.error, "credit expired");
@@ -158,11 +189,11 @@ const getCredit = (code) => fetch(base + `/storefront/credits/${encodeURICompone
   const oneOrder = store.state.orders.find(o => o.tx === TX_ONETIME);
   assert(oneOrder && oneOrder.product === "contract-review", "one-time contract-review order exists");
   const oneCode = oneOrder.claim_code || claimCode(oneOrder.tx);
-  r = await postRedeem(oneCode);
+  r = await postRedeem(oneCode, TX_ONETIME);
   j = await r.json();
   assert.strictEqual(r.status, 200, "first one-time redeem succeeds");
   assert.strictEqual(j.ok, true);
-  r = await postRedeem(oneCode);
+  r = await postRedeem(oneCode, TX_ONETIME);
   j = await r.json();
   assert.strictEqual(r.status, 409, "replayed one-time credit rejected");
   assert.strictEqual(j.error, "credit already redeemed");
@@ -171,9 +202,9 @@ const getCredit = (code) => fetch(base + `/storefront/credits/${encodeURICompone
   // 7. unknown/forged codes never pass
   r = await getCredit("RAEN-0000000000");
   assert.strictEqual(r.status, 404, "unknown GET code 404");
-  r = await postRedeem("RAEN-0000000000");
+  r = await postRedeem("RAEN-0000000000", TX_PACK);
   assert.strictEqual(r.status, 404, "unknown redeem code 404");
-  r = await postRedeem("not-a-code");
+  r = await postRedeem("not-a-code", TX_PACK);
   assert.strictEqual(r.status, 404, "malformed redeem code 404");
   console.log("PASS unknown/forged codes rejected with 404");
 
