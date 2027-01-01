@@ -93,7 +93,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   resendCalls = [];
   let r = await j(await fetch(base + "/storefront/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tx_or_intent: TX03, email: "buyer@example.org" }),
+    body: JSON.stringify({ tx_or_intent: TX03, email: "buyer@royalruby.io" }),
   }));
   assert.strictEqual(r.ok, true, "register ok");
   assert.strictEqual(r.credit_recorded, true, "credit recorded on first register");
@@ -105,14 +105,14 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const t0Mail = resendCalls.find(c => /receipt/i.test(c.subject));
   assert(creditMail, "credit confirmation email present");
   assert(t0Mail, "onboarding T0 receipt email present");
-  assert.strictEqual(creditMail.to[0], "buyer@example.org");
-  assert.strictEqual(t0Mail.to[0], "buyer@example.org");
+  assert.strictEqual(creditMail.to[0], "buyer@royalruby.io");
+  assert.strictEqual(t0Mail.to[0], "buyer@royalruby.io");
 
   // 4. re-register -> no duplicate emails
   const sentAfterFirst = resendCalls.length;
   r = await j(await fetch(base + "/storefront/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tx_or_intent: TX03, email: "buyer@example.org" }),
+    body: JSON.stringify({ tx_or_intent: TX03, email: "buyer@royalruby.io" }),
   }));
   await sleep(300);
   assert.strictEqual(resendCalls.length, sentAfterFirst, "no duplicate credit email on re-register");
@@ -137,7 +137,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   resendCalls = [];
   r = await j(await fetch(base + "/storefront/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tx_or_intent: TX19, email: "buyer19@example.org" }),
+    body: JSON.stringify({ tx_or_intent: TX19, email: "buyer19@royalruby.io" }),
   }));
   assert.strictEqual(r.delivered, true, "matched $19 delivered after email registration");
   assert.strictEqual(r.product, "Contract Review", "$19 default product intact");

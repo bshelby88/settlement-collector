@@ -1152,6 +1152,27 @@ const ADJACENT = {
 const adjacentLine = (productId) =>
   (ADJACENT[productId] || []).map(id => CATALOG[id] ? `- **${CATALOG[id].name}** — $${CATALOG[id].price_usd}` : null).filter(Boolean).join("<br>") || "- browse the full catalog";
 
+// Q-20270101005412 (2027-01-01): deliverable-address guard. The live
+// storefront accumulated non-deliverable onboarding entries
+// (a@b.c, attacker-37752@example.com, probe@example.com, test@example.com);
+// the onboarding pass retried them every day and Resend answered HTTP 422
+// POST /emails each time (no email created, daily error noise). Reserved
+// domains (RFC 2606: example.com/.org/.net, .test, .invalid, .localhost) and
+// single-char TLDs are never emailed and never armed.
+const UNDELIVERABLE_EMAIL_DOMAINS = ["example.com", "example.org", "example.net"];
+const UNDELIVERABLE_EMAIL_TLDS = new Set(["test", "example", "invalid", "localhost", "local"]);
+function isDeliverableEmail(email) {
+  const e = String(email || "").trim().toLowerCase();
+  const at = e.indexOf("@");
+  if (at <= 0 || at !== e.lastIndexOf("@")) return false;
+  const domain = e.slice(at + 1);
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(domain)) return false;
+  if (UNDELIVERABLE_EMAIL_DOMAINS.some(d => domain === d || domain.endsWith("." + d))) return false;
+  const tld = domain.slice(domain.lastIndexOf(".") + 1);
+  if (tld.length < 2 || UNDELIVERABLE_EMAIL_TLDS.has(tld)) return false;
+  return true;
+}
+
 // armOnboarding: record/refresh a buyer's sequence state. One sequence per
 // email; a later registration refreshes the SKU/tx facts but never re-sends
 // a step already sent. MACHINE-FIRST LAW: the key may also be an https
@@ -1162,6 +1183,8 @@ function armOnboarding(store, key, { product, tx, source, channel, callback_url,
   const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(k);
   const isUrl = /^https:\/\/[^\s]+$/.test(k);
   if (!isEmail && !isUrl) return null;
+  // Q-20270101005412: never arm the email sequence for an undeliverable address.
+  if (isEmail && !isDeliverableEmail(k)) return null;
   const now = Date.now();
   const DAY = 86400000;
   const cur = store.state.onboarding[k] || {
@@ -1351,12 +1374,15 @@ async function sendOnboardingT7(store, email, ob, apiKey, log) {
 // Daily pass (extends the Rico followup-cron pattern): walk every armed
 // onboarding state and send whichever step is due, strictly in order.
 async function checkOnboarding(store, apiKey, log = console.log) {
-  const out = { checked: 0, t0: 0, t1: 0, t7: 0, failed: 0 };
+  const out = { checked: 0, t0: 0, t1: 0, t7: 0, failed: 0, skipped: 0 };
   const now = Date.now();
   for (const [key, ob] of Object.entries(store.state.onboarding)) {
     out.checked++;
     try {
       const isWebhook = ob.channel === "webhook" && ob.callback_url;
+      // Q-20270101005412: entries armed before the guard (or written directly
+      // into state) for undeliverable addresses are skipped, never retried.
+      if (!isWebhook && !isDeliverableEmail(key)) { out.skipped++; continue; }
       if (!ob.t0_sent_at && ob.t0_due_at <= now) {
         if (isWebhook) await sendOnboardingWebhook(store, key, ob, "T0", log);
         else await sendOnboardingT0(store, key, ob, apiKey, log);
@@ -2264,4 +2290,4 @@ mark up 2-3x. First 10 letters free so you can see the quality."</p>
   return store;
 }
 
-module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, creditRedeemMessage, verifyPayerOwnership, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
+module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, creditRedeemMessage, verifyPayerOwnership, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, isDeliverableEmail, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
