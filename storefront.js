@@ -30,6 +30,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { verifyMessage } = require("viem");
 
 const CANONICAL = "0x9b8a27e03ceba490953cda8ab1291c0e13baf72f"; // RAEN treasury (payTo)
 // LEGACY-PAYEE STRANDING WATCH (Staci, 2026-11-22): retired treasury, still
@@ -168,6 +169,37 @@ function creditSnapshot(order, now = Date.now()) {
     exhausted,
     redeemed: exhausted || Boolean(order.credit_redeemed),
   };
+}
+
+// ---------- payer-ownership proof for credit redemption (Q-20261231182411) ----------
+// A claim code is derivable from the public tx hash (RAEN-<sha256(tx)[:10]>), so
+// the code alone is a bearer token, not proof of ownership. Before consuming any
+// credit the caller must prove control of the paying address with an EIP-191
+// (personal_sign) signature over this exact message (same pattern as the fleet's
+// RAEN-REDEEM:<tx> convention, with a distinct prefix for domain separation).
+const CREDIT_REDEEM_PREFIX = "RAEN-CREDIT-REDEEM:";
+function creditRedeemMessage(order) {
+  return `${CREDIT_REDEEM_PREFIX}${String((order && order.tx) || "").toLowerCase()}`;
+}
+async function verifyPayerOwnership(order, signature, payer) {
+  const expected = String((order && order.payer) || "").toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(expected))
+    return { ok: false, reason: "order_has_no_payer", detail: "order has no valid payer address" };
+  if (payer && String(payer).trim().toLowerCase() !== expected)
+    return { ok: false, reason: "payer_mismatch", detail: "supplied payer does not match the paying address" };
+  const sig = String(signature || "").trim();
+  if (!sig)
+    return { ok: false, reason: "missing_signature", detail: "signature required" };
+  if (!/^0x[0-9a-fA-F]{128,130}$/.test(sig))
+    return { ok: false, reason: "malformed_signature", detail: "signature must be a hex EIP-191 signature" };
+  const message = creditRedeemMessage(order);
+  try {
+    const ok = await verifyMessage({ address: order.payer, message, signature: sig });
+    if (!ok) return { ok: false, reason: "signer_mismatch", detail: "signature does not match the paying address", message };
+    return { ok: true, signer: expected, message };
+  } catch (e) {
+    return { ok: false, reason: "invalid_signature", detail: String(e && e.message || e).slice(0, 160), message };
+  }
 }
 
 // ---------- data store ----------
@@ -1446,23 +1478,52 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
   }
   if (backfilled) store.save();
 
-  // Resolve product for an order: explicit match > registration hint > single candidate.
+  // Resolve product for an order: explicit override > single candidate >
+  // registration hint (ONLY for an order that matched a catalog price, and ONLY
+  // when the hint is one of that price's candidates) > catalog default.
+  // Q-20261231182411 (2027-01-01): a registration product_hint is NOT proof of
+  // what an unmatched transfer bought. It must never resolve a product for an
+  // order with no catalog price match.
   function resolveProduct(order, productOverride) {
-    if (productOverride) return productOverride;
-    const hint = store.lookupHint(order);
-    if (hint && CATALOG[hint]) return { id: hint, ...CATALOG[hint] };
+    if (productOverride) return { ...productOverride, _source: productOverride._source || "amount-match" };
     const cands = (order.candidates || []).filter(id => CATALOG[id]);
-    if (cands.length === 1) return { id: cands[0], ...CATALOG[cands[0]] };
+    if (cands.length === 1) return { id: cands[0], ...CATALOG[cands[0]], _source: "amount-match" };
+    const hint = store.lookupHint(order);
+    if (order.matched && hint && CATALOG[hint] && (cands.length === 0 || cands.includes(hint)))
+      return { id: hint, ...CATALOG[hint], _source: "registration-hint" };
     if (cands.length > 1) {
       const def = cands.find(id => CATALOG[id] && CATALOG[id].default_product);
-      if (def) return { id: def, ...CATALOG[def] }; // no hint → catalog default (contract-review)
+      if (def) return { id: def, ...CATALOG[def], _source: "amount-match-default" }; // no hint → catalog default (contract-review)
     }
     return null;
+  }
+
+  // Q-20261231182411: attribution derived from a registration hint carries a
+  // clear marker (product_source) so it can never be read as a price-matched
+  // purchase. Callers write this only for orders that matched a catalog price.
+  function applyProductAttribution(order, product) {
+    order.product = product.id;
+    order.product_name = product.name;
+    order.product_source = product._source || "amount-match";
+    if (product._source === "registration-hint") {
+      order.product_hint = product.id;
+      order.product_hint_source = "registration";
+      order.product_hint_at = Date.now();
+    }
   }
 
   async function deliver(order, productOverride) {
     const product = resolveProduct(order, productOverride);
     if (!product) { // unresolved (ambiguous) or unmatched — publish a claim code
+      // Q-20261231182411: a registration product_hint on an unmatched order is
+      // recorded as an explicitly unverified hint, never as product attribution.
+      const rawHint = store.lookupHint(order);
+      if (!order.matched && rawHint && CATALOG[rawHint]) {
+        if (order.product_hint !== rawHint) order.product_hint_at = Date.now();
+        order.product_hint = rawHint;
+        order.product_hint_source = "registration";
+        order.product_attribution = "hint-only-unverified";
+      }
       const claimable = order.matched ||
         (order.classification === "external" && BigInt(order.amount_atomic || "0") >= CLAIM_MIN_ATOMIC);
       if (claimable) {
@@ -1489,15 +1550,16 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       store.save();
       return;
     }
-    order.product = product.id;
-    order.product_name = product.name;
-    ensurePackCredit(order);
     // MACHINE-FIRST LAW: webhook-channel registration → receipt POSTs to the
     // machine's callback_url; no email is ever involved.
     const reg = store.lookupRegistration(order);
     if (reg && reg.channel === "webhook" && reg.callback_url) {
       if (order.delivered) return;
+      // Q-20261231182411: attribute only AFTER the webhook succeeds — a failed
+      // webhook must never leave a product written onto the order.
       await deliverWebhookReceipt(order, product, reg, log);
+      applyProductAttribution(order, product);
+      ensurePackCredit(order);
       order.delivered = true;
       store.markDelivered(order.tx, { email: null, channel: "webhook", callback_url: reg.callback_url, sent_at: Date.now(), email_id: null });
       store.save();
@@ -1509,6 +1571,8 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       }
       return;
     }
+    applyProductAttribution(order, product);
+    ensurePackCredit(order);
     const email = store.lookupEmail(order);
     if (product.id === "contract-watch") upsertContractWatch(store, order, email);
     if (!email) { // on-chain only buyer — publish a claim code instead
@@ -1562,7 +1626,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
         lookup_your_payment: "GET /storefront/claims?tx=<your tx hash>  OR  GET /storefront/claims?payer=<your wallet address>",
         claim_code_note: "Your claim code is derivable from your tx: RAEN-<sha256(tx)[:10] uppercase> — lookup confirms it.",
         register_for_delivery: "POST /storefront/register {tx_or_intent: <tx or payer address>, email: <you> | callback_url: <https machine endpoint>, product?: <catalog id>}",
-        credits_verify: "GET /storefront/credits/<claim code> — verify a prepaid credit; POST /storefront/credits/<code>/redeem consumes one call (one-time SKUs stop at 1; pack SKUs carry calls_total/calls_remaining and reject expired, exhausted, or replayed redeems)",
+        credits_verify: "GET /storefront/credits/<claim code> — verify a prepaid credit and read the exact EIP-191 message to sign; POST /storefront/credits/<code>/redeem consumes one call (one-time SKUs stop at 1; pack SKUs carry calls_total/calls_remaining and reject expired, exhausted, or replayed redeems). Payer ownership is required: sign the message 'RAEN-CREDIT-REDEEM:<tx>' with the paying address (EIP-191 personal_sign) and send the signature as body.signature or X-PAYER-SIGNATURE.",
         legacy_payee_watch: "Transfers to the retired treasury 0x7861db4efc14a1ed5dd8c96c528a3796560f1393 are ALSO tracked (auto order + claim code) — see /storefront/legacy-watch",
         contact: "ops@royalruby.io",
       },
@@ -1640,6 +1704,9 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
           payee: o.payee || "canonical",
           amount_usd: o.amount_usd,
           product: o.product || null, product_name: o.product_name || null,
+          product_source: o.product_source || null,
+          product_hint: o.product_hint || null,
+          product_attribution: o.product_attribution || null,
           product_digest: o.product_digest || null, // claims delivery-binding (Staci, 2026-11-24)
           delivery_evidence: o.delivery_evidence || null, // {source,service,route,product_digest,digest_source,at}
           claim_code: o.claim_code || (claimable ? claimCode(o.tx) : null),
@@ -1837,9 +1904,14 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       amount_usd: order.amount_usd || null, tx: order.tx,
       redeemed: snap.redeemed, exhausted: snap.exhausted, multi_use: snap.multi_use,
       calls_total: snap.calls_total, calls_remaining: snap.calls_remaining,
-      expires_at: snap.expires_at, expired: snap.expired });
+      expires_at: snap.expires_at, expired: snap.expired,
+      // Q-20261231182411: the exact EIP-191 message the paying address must sign to redeem.
+      ownership_proof: { required: true, method: "eip191-personal_sign",
+        message: creditRedeemMessage(order),
+        send_signature_as: ["body.signature", "X-PAYER-SIGNATURE"],
+        payer: order.payer } });
   });
-  app.post("/storefront/credits/:code/redeem", (req, res) => {
+  app.post("/storefront/credits/:code/redeem", async (req, res) => {
     const order = orderByCode(req.params.code);
     if (!order) return res.status(404).json({ ok: false, error: "unknown credit code" });
     if (!order.delivered && !order.matched && order.classification !== "external")
@@ -1850,7 +1922,28 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       return res.status(409).json({ ok: false, error: "credit expired", expired: true,
         expires_at: snap.expires_at, product: order.product || order.product_name || null,
         calls_remaining: snap.calls_remaining });
-    const agentId = String((req.body || {}).agent_id || "unknown").slice(0, 80);
+    // Q-20261231182411 (2027-01-01): PAYER-OWNERSHIP CHECK. The claim code is
+    // derivable from the public tx hash (RAEN-<sha256(tx)[:10]>), so the code
+    // alone is a bearer token, not proof of ownership. The caller must sign the
+    // exact message below with the paying address (EIP-191 personal_sign) and
+    // send the signature as body.signature or X-PAYER-SIGNATURE. Nothing is
+    // consumed when this fails.
+    const b = req.body || {};
+    const signature = String(b.signature || req.get("x-payer-signature") || "").trim();
+    const declaredPayer = String(b.payer || req.get("x-payer-address") || "").trim();
+    const ownership = await verifyPayerOwnership(order, signature, declaredPayer);
+    if (!ownership.ok)
+      return res.status(403).json({
+        ok: false,
+        error: `payer ownership proof required: ${ownership.detail}. Sign the exact message with the paying address (EIP-191 personal_sign) and send the signature as body.signature or X-PAYER-SIGNATURE`,
+        ownership_required: true,
+        ownership_verified: false,
+        reason: ownership.reason,
+        message: creditRedeemMessage(order),
+        payer: order.payer,
+      });
+    const proof = { method: "eip191-personal_sign", signer: ownership.signer, verified_at: new Date().toISOString() };
+    const agentId = String(b.agent_id || "unknown").slice(0, 80);
     if (snap.multi_use) {
       if (snap.redeemed || snap.calls_remaining <= 0)
         return res.status(409).json({ ok: false, error: "credit exhausted", exhausted: true,
@@ -1859,7 +1952,7 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
       order.calls_remaining = snap.calls_remaining - 1;
       order.credit_redemptions = Array.isArray(order.credit_redemptions) ? order.credit_redemptions : [];
       order.credit_redemptions.push({ at: new Date().toISOString(), agent_id: agentId,
-        calls_remaining: order.calls_remaining });
+        calls_remaining: order.calls_remaining, ownership: proof.method, signer: proof.signer });
       if (order.credit_redemptions.length > 100)
         order.credit_redemptions = order.credit_redemptions.slice(-100);
       if (!order.credit_redeemed_at) order.credit_redeemed_at = new Date().toISOString();
@@ -1867,8 +1960,9 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
         order.credit_redeemed = true;
         order.credit_exhausted_at = new Date().toISOString();
       }
+      order.credit_ownership = proof;
       store.save();
-      log(`pack credit ${claimCode(order.tx)} redeemed (${order.product || "unresolved"}) by ${agentId} — ${order.calls_remaining}/${snap.calls_total} remaining`);
+      log(`pack credit ${claimCode(order.tx)} redeemed (${order.product || "unresolved"}) by ${agentId} [payer-signed ${proof.signer}] — ${order.calls_remaining}/${snap.calls_total} remaining`);
       return res.json({ ok: true, product: order.product || order.product_name || null,
         product_name: order.product_name || null, tx: order.tx,
         multi_use: true, calls_total: snap.calls_total, calls_remaining: order.calls_remaining,
@@ -1879,8 +1973,9 @@ function wireStorefront(app, { isInternalPayer, collectorKey, isCrawlerPayer = (
         redeemed_at: order.credit_redeemed_at, product: order.product || order.product_name || null });
     order.credit_redeemed = true;
     order.credit_redeemed_at = new Date().toISOString();
+    order.credit_ownership = proof;
     store.save();
-    log(`credit ${claimCode(order.tx)} redeemed (${order.product || order.product_name || "unresolved"}) by ${agentId}`);
+    log(`credit ${claimCode(order.tx)} redeemed (${order.product || order.product_name || "unresolved"}) by ${agentId} [payer-signed ${proof.signer}]`);
     res.json({ ok: true, product: order.product || order.product_name || null,
       product_name: order.product_name || null, tx: order.tx });
   });
@@ -2137,4 +2232,4 @@ mark up 2-3x. First 10 letters free so you can see the quality."</p>
   return store;
 }
 
-module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
+module.exports = { wireStorefront, CATALOG, CANONICAL, matchProduct, claimCode, creditRedeemMessage, verifyPayerOwnership, buildDeliverable, scanOnce, makeStore, upsertContractWatch, checkSubscriptions, armOnboarding, checkOnboarding, verifiedTxFor, ONBOARD_ROUTES, ADJACENT, ensurePackCredit, creditSnapshot };
