@@ -78,6 +78,14 @@ const CATALOG = {
     credit_calls: 10,
     credit_ttl_days: PACK_CREDIT_TTL_DAYS,
   },
+  // Q-20261231182418: live price of raen-tool-worker GET/POST
+  // /api/discovery-fix-pack (402 amount 49000 atoms). Must stay exact-priced:
+  // it is only $0.001 away from contract-eye-pack-10 and must never be
+  // attributed to that 10-call pack.
+  "discovery-fix-pack": {
+    name: "x402 Discovery Fix Pack", price_usd: 0.049,
+    blurb: "Audit a public origin for x402 discovery surfaces and generate every missing discovery file (MCP server card, A2A agent card, pricing.md, llms.txt, sample.json) plus an ordered fix checklist",
+  },
   "contract-watch": {
     name: "Contract Watch (30-day)", price_usd: 19,
     blurb: "Weekly contract re-reviews for 30 days + emailed fresh reports — recurring",
@@ -105,7 +113,14 @@ const SKILL_CATALOG = {
   "skill-bundle": { name: "RAEN Skills Bundle (all 3)", price_usd: 149 },
 };
 for (const [id, p] of Object.entries(SKILL_CATALOG)) CATALOG[id] = p;
-const TOLERANCE_ATOMIC = 10000; // $0.01 in 6-decimal USDC
+const TOLERANCE_ATOMIC = 10000; // $0.01 in 6-decimal USDC (whole-dollar SKUs only)
+// Q-20261231182418 (2027-01-01): sub-dollar SKUs require an EXACT atomic
+// amount. A USDC Transfer carries exact integer atoms (no cent rounding), and
+// at sub-dollar prices a ±$0.01 window is wider than the gap between distinct
+// SKUs — $0.049 discovery-fix-pack vs $0.05 contract-eye-pack-10 are 1000
+// atoms apart, so ±10000 atoms misattributed a 49000-atom payment to the
+// 10-call pack and minted a 10-call claim.
+const SUB_DOLLAR_TOLERANCE_ATOMIC = 0;
 const priceToAtomic = (usd) => BigInt(Math.round(usd * 1e6));
 // Manual-pay recovery floor (Bean, Nov 15): external transfers >= $0.01 that
 // match no catalog price get a self-serve claim code instead of silence.
@@ -325,8 +340,12 @@ async function headNumber() {
   return Number(await withFailover(rpc => rpcCall(rpc, "eth_blockNumber", [])), 16);
 }
 
-// Match a USDC Transfer log to catalog products by exact amount (± $0.01).
+// Match a USDC Transfer log to catalog products: ± $0.01 for whole-dollar
+// SKUs, exact amount for sub-dollar SKUs (Q-20261231182418).
 // Returns ALL price-matching candidates; uniqueness is resolved by the caller.
+function toleranceFor(priceUsd) {
+  return Number(priceUsd) < 1 ? SUB_DOLLAR_TOLERANCE_ATOMIC : TOLERANCE_ATOMIC;
+}
 function matchProduct(amountAtomic) {
   const a = BigInt(amountAtomic);
   if (a <= 0n) return []; // nothing to match; also keeps zero-price free-tier products unmatchable
@@ -335,7 +354,7 @@ function matchProduct(amountAtomic) {
     if (!p.price_usd || p.price_usd <= 0) continue; // free-tier products are email-issued, never payment-matched
     const target = priceToAtomic(p.price_usd);
     const diff = a > target ? a - target : target - a;
-    if (diff <= BigInt(TOLERANCE_ATOMIC)) hits.push({ id, ...p });
+    if (diff <= BigInt(toleranceFor(p.price_usd))) hits.push({ id, ...p });
   }
   return hits;
 }
