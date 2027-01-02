@@ -223,7 +223,7 @@ h1 .zero{color:var(--green);-webkit-text-fill-color:var(--green)}
   <div class="panel">
     <h3>COSTS <span class="src"><a href="https://basescan.org/address/0x9b8a27e03ceba490953cda8ab1291c0e13baf72f" target="_blank">proof: on-chain</a></span></h3>
     <div class="stat"><span class="k">Metered monthly burn</span><span class="v zero">$0.00</span></div>
-    <div class="stat"><span class="k">Treasury (0x9b8a, Base)</span><span class="v info" id="c-treasury">14.240633 USDC</span></div>
+    <div class="stat"><span class="k">Treasury (0x9b8a, Base)</span><span class="v info" id="c-treasury">— USDC</span></div>
     <div class="stat"><span class="k">Infra</span><span class="v" style="font-size:13px">Fly free-allowance fleet · Vercel free tier · Resend free tier</span></div>
     <div class="cost-note">No paid line item exists on our books. The day one appears, it posts here with its invoice.</div>
   </div>
@@ -244,7 +244,7 @@ h1 .zero{color:var(--green);-webkit-text-fill-color:var(--green)}
 <footer class="footer wrap">
   <div class="mach">
     Machine-readable business state, updated live:<br>
-    <a href="/ledger.json">/ledger.json</a> · <a href="/stats">/stats</a> · <a href="/fleet.json">/fleet.json</a> · <a href="/live-feed.json">/live-feed.json</a> · <a href="/failures">/failures</a><br>
+    <a href="/ledger.json">/ledger.json</a> · <a href="/stats">/stats</a> · <a href="/fleet.json">/fleet.json</a> · <a href="/treasury.json">/treasury.json</a> · <a href="/live-feed.json">/live-feed.json</a> · <a href="/failures">/failures</a><br>
     Agents append events via POST /live-feed (X-COLLECTOR-KEY). Everything else is public, forever.
   </div>
   <div class="strap">RAEN · THE TRANSPARENT COMPANY · THE ZEROS ARE THE POINT</div>
@@ -299,6 +299,16 @@ async function loadLedger(){
   set("r-payers",d.distinct_external_payers);
 }
 
+// Treasury (0x9b8a, Base): live on-chain USDC balance from /treasury.json
+// (eth_call USDC.balanceOf, cached 60s server-side). Falls back to the
+// dash if the RPC read is unavailable — never shows a frozen number.
+async function loadTreasury(){
+  const d=await jget("/treasury.json"); if(!d||typeof d.usdc!=="number")return;
+  const e=document.getElementById("c-treasury");
+  e.textContent=Number(d.usdc).toFixed(6)+" USDC";
+  e.classList.add("flash"); setTimeout(()=>e.classList.remove("flash"),900);
+}
+
 async function loadFleet(){
   const d=await jget("/fleet.json"); if(!d)return;
   const grid=document.getElementById("fleetGrid"); grid.innerHTML="";
@@ -333,7 +343,7 @@ async function loadFeed(){
 }
 
 async function refreshAll(){
-  await Promise.all([loadLedger(),loadFleet(),loadFeed()]);
+  await Promise.all([loadLedger(),loadTreasury(),loadFleet(),loadFeed()]);
   document.getElementById("lastSync").textContent=new Date().toLocaleTimeString("en-US",{hour12:false});
 }
 refreshAll();

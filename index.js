@@ -32,6 +32,7 @@ const { wireHitBeacon } = require("./hit-beacon");
 const { DEFAULT_MAX_CHALLENGES, countChallenges, trimEvents, parseEventLog } = require("./event-window");
 const { createChainInboundScanner } = require("./chain-inbound-runner");
 const { chainCoverage } = require("./chain-inbound");
+const { createTreasuryReader, USDC_BASE } = require("./treasury-balance");
 
 const PORT = process.env.PORT || 3000;
 const COLLECTOR_KEY = process.env.COLLECTOR_KEY || "";
@@ -317,6 +318,29 @@ app.post("/ops/chain-inbound/scan", async (req, res) => {
   const b = req.body || {};
   const out = await chainInbound.run({ fromBlock: b.fromBlock, toBlock: b.toBlock, maxChunks: b.maxChunks });
   res.status(out.ok ? 200 : 500).json(out);
+});
+
+// Live Base USDC balance of the canonical treasury (for the /live page).
+// Replaces the hard-coded "Treasury (0x9b8a, Base)" string in live.html with
+// the on-chain value read by eth_call. Read-only, cached 60s.
+const treasuryReader = createTreasuryReader({
+  rpcFn: baseRpc,
+  address: CANONICAL_PAY_TO,
+  usdc: USDC_BASE,
+  ttlMs: Number(process.env.TREASURY_CACHE_MS) || 60 * 1000,
+});
+app.get("/treasury.json", async (_req, res) => {
+  try {
+    res.json(await treasuryReader.read());
+  } catch (e) {
+    res.status(502).json({
+      error: "treasury balance unavailable",
+      detail: e.message,
+      address: CANONICAL_PAY_TO,
+      network: "eip155:8453",
+      asset: USDC_BASE,
+    });
+  }
 });
 
 app.get("/health", (_req, res) => res.json({
